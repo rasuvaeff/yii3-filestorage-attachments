@@ -42,53 +42,99 @@ final class AttachmentsStateMachineTest
     /** @return array<string, ArbitraryInterface> */
     public static function operationSequencesMatchTheModelGenerators(): array
     {
+        return ['sequence' => self::sequence(swarm: false)];
+    }
+
+    /**
+     * The same model under swarm testing: each sequence uses a random subset of
+     * the operations, so histories that never detach, never clean an owner up
+     * or never attach stop being rare. Kept apart from the property above,
+     * whose coverage gates are calibrated against the uniform mix.
+     */
+    #[ExpectNoAssertions]
+    #[Property(runs: 80)]
+    public function operationSequencesMatchTheModelWhenSomeOperationsNeverHappen(CommandSequence $sequence): void
+    {
+        $harness = null;
+
+        try {
+            StateMachine::check($sequence, static function () use (&$harness): AttachmentStateMachineHarness {
+                return $harness = new AttachmentStateMachineHarness();
+            });
+        } finally {
+            $harness?->close();
+        }
+
+        $used = [];
+
+        foreach ($sequence->commands as $command) {
+            \assert($command instanceof AttachmentCommand);
+            $used[$command->type->name] = true;
+        }
+
+        // measured ~15% (σ ≈ 4 points at 80 runs), so the gate sits at 3
+        Classify::cover(!isset($used['Detach']) && !isset($used['DetachOwner']), 'never detaches', 3.0);
+        Classify::when(!isset($used['Attach']), 'never attaches');
+    }
+
+    /** @return array<string, ArbitraryInterface> */
+    public static function operationSequencesMatchTheModelWhenSomeOperationsNeverHappenGenerators(): array
+    {
+        return ['sequence' => self::sequence(swarm: true)];
+    }
+
+    /**
+     * @param bool $swarm each sequence uses a random non-empty subset of the operations
+     */
+    public static function sequence(bool $swarm): ArbitraryInterface
+    {
         $ownerType = Gen::elements(AttachmentStateMachineHarness::OWNER_TYPES);
         $ownerId = Gen::elements(AttachmentStateMachineHarness::OWNER_IDS);
         $role = Gen::elements(AttachmentStateMachineHarness::ROLES);
         $fileId = Gen::elements(AttachmentStateMachineHarness::FILE_IDS);
 
-        return [
-            'sequence' => Gen::commands(
-                new AttachmentModel(),
-                [
-                    Gen::map(
-                        Gen::tuple($ownerType, $ownerId, $role, $fileId),
-                        static fn(array $parts): AttachmentCommand => AttachmentCommand::attach(
-                            (string) $parts[0],
-                            (string) $parts[1],
-                            (string) $parts[2],
-                            (string) $parts[3],
-                        ),
+        $sequence = Gen::commands(
+            new AttachmentModel(),
+            [
+                Gen::map(
+                    Gen::tuple($ownerType, $ownerId, $role, $fileId),
+                    static fn(array $parts): AttachmentCommand => AttachmentCommand::attach(
+                        (string) $parts[0],
+                        (string) $parts[1],
+                        (string) $parts[2],
+                        (string) $parts[3],
                     ),
-                    Gen::map(
-                        Gen::tuple($ownerType, $ownerId, $role, $fileId),
-                        static fn(array $parts): AttachmentCommand => AttachmentCommand::detach(
-                            (string) $parts[0],
-                            (string) $parts[1],
-                            (string) $parts[2],
-                            (string) $parts[3],
-                        ),
+                ),
+                Gen::map(
+                    Gen::tuple($ownerType, $ownerId, $role, $fileId),
+                    static fn(array $parts): AttachmentCommand => AttachmentCommand::detach(
+                        (string) $parts[0],
+                        (string) $parts[1],
+                        (string) $parts[2],
+                        (string) $parts[3],
                     ),
-                    Gen::map(
-                        Gen::tuple($ownerType, $ownerId),
-                        static fn(array $parts): AttachmentCommand => AttachmentCommand::detachOwner(
-                            (string) $parts[0],
-                            (string) $parts[1],
-                        ),
+                ),
+                Gen::map(
+                    Gen::tuple($ownerType, $ownerId),
+                    static fn(array $parts): AttachmentCommand => AttachmentCommand::detachOwner(
+                        (string) $parts[0],
+                        (string) $parts[1],
                     ),
-                    Gen::map(
-                        Gen::tuple($ownerType, $ownerId, Gen::nullable($role)),
-                        static fn(array $parts): AttachmentCommand => AttachmentCommand::listOwner(
-                            (string) $parts[0],
-                            (string) $parts[1],
-                            is_string($parts[2]) ? $parts[2] : null,
-                        ),
+                ),
+                Gen::map(
+                    Gen::tuple($ownerType, $ownerId, Gen::nullable($role)),
+                    static fn(array $parts): AttachmentCommand => AttachmentCommand::listOwner(
+                        (string) $parts[0],
+                        (string) $parts[1],
+                        is_string($parts[2]) ? $parts[2] : null,
                     ),
-                ],
-                minLength: 8,
-                maxLength: 30,
-            ),
-        ];
+                ),
+            ],
+            minLength: 8,
+            maxLength: 30,
+        );
+
+        return $swarm ? Gen::swarm($sequence) : $sequence;
     }
 
     /** @return iterable<string, array{CommandSequence}> */
