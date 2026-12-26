@@ -140,6 +140,13 @@ final class M261127000000AddFilestorageAttachmentFileForeignKeyTest
 
     private function recreateWithoutForeignKey(): void
     {
+        // Fill the schema cache with the inline key first. The raw statements
+        // below do not invalidate it, so a migration that trusted the cache
+        // would still see the constraint — which is what `refresh: true` in
+        // it is for. (The helper's last migration creates an index, and that
+        // clears the cache the earlier ones had filled.)
+        $this->database->db->getSchema()->getTableForeignKeys('filestorage_attachment');
+
         $this->database->db->createCommand('DROP TABLE filestorage_attachment')->execute();
         $this->database->db->createCommand(
             'CREATE TABLE filestorage_attachment (id INTEGER PRIMARY KEY AUTOINCREMENT, scope_id VARCHAR(191) NOT NULL, '

@@ -2,6 +2,11 @@
 
 All notable changes to this package are documented here.
 
+## 0.6.2 — 2026-12-26
+
+- **Upgrading:** run `migrate:up` — see `UPGRADE.md`.
+- **Fixed:** no index led with `file_id` — `idx_<table>_file` is `(scope_id, file_id)` and the unique key has it last — so on PostgreSQL and SQLite the `ON DELETE CASCADE` lookup read the whole link table for every removed file. New migration `M261227000000AddFilestorageAttachmentFileIdIndex` adds `idx_<table>_file_id` on `(file_id)`. It adds nothing where an index already leads with `file_id`: MySQL and MariaDB index a foreign key themselves (a second index would only cost writes), and an index created by hand counts too — so the migration is safe to re-run. `down()` drops only the index it names. `EXPLAIN` on PostgreSQL 17 for `SELECT`/`DELETE … WHERE file_id = ?` over 2,000 links: `Seq Scan` before, `Bitmap Index Scan on idx_filestorage_attachment_file_id` after; SQLite: `SCAN` before, `SEARCH … USING INDEX` after.
+
 ## 0.6.1 — 2026-12-26
 
 - **Fixed:** on MySQL and MariaDB a file id was compared by the default collation of `file_id` and `filestorage_file.id`, which ignores case and accents (MariaDB's also trailing spaces). `attach()` of a `File` with the id `ABC` linked the file `abc` under an id it does not have, and `detach()` of `ABC` removed the link of `abc`. `attach()` now requires the visible file's id to be exactly the one handed over (`InvalidArgumentException` otherwise, as for any invisible file) — also with `yii3-filestorage-db` 0.4.0, whose `find()` answers for the other spelling — and `detach()` adds `CAST(file_id AS BINARY) = :id` on the MySQL driver; the link is still found through the unique key (`EXPLAIN` on MySQL 8.4 and MariaDB 11.8). `sync()` and `forOwner()` were exact already and are now pinned on all three servers. No migration: `M261128000000MakeFilestorageAttachmentKeysCaseSensitive` leaves `file_id` alone because the foreign key needs the file table's collation. PostgreSQL and SQLite compared exactly already.

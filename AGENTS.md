@@ -94,6 +94,19 @@ public contract and must stay runnable.
   constraint wherever the table has none (deleting orphaned links first). Never
   edit an applied migration; fix schema with a new one. Run the
   `yii3-filestorage-db` migration first.
+- **An index must lead with `file_id`.** The cascade from `filestorage_file`
+  looks links up by `file_id` alone; `(scope_id, file_id)` and the unique key
+  (where it is last) do not serve that on PostgreSQL 17 or SQLite, and the
+  lookup scanned the table. `M261227000000AddFilestorageAttachmentFileIdIndex`
+  adds `idx_<table>_file_id` unless an index already leads with the column —
+  one rule instead of a driver branch: InnoDB (MySQL, MariaDB) creates such an
+  index for the foreign key, so there the migration is a no-op and a second
+  index would only cost writes. `CrossDatabaseMigrationTest` asserts the plans
+  on 2,000 seeded links (an empty table is a sequential scan with any index);
+  the unit test reads SQLite's `EXPLAIN QUERY PLAN` on the 0.6.1 schema
+  (`new SqliteDatabase(fileIdIndex: false)`). A new migration's timestamp must
+  be later than every one in `yii3-filestorage-db` too: both namespaces are
+  applied as one ordered list.
 - **Everything here must run on MySQL and PostgreSQL, not only SQLite.**
   `tests/Integration/CrossDatabaseMigrationTest` applies all migrations and
   removes a file through core on all three servers; CI runs it in the ungated

@@ -1,5 +1,22 @@
 # Upgrade
 
+## 0.6.1 → 0.6.2
+
+Run `./yii migrate:up`. `M261227000000AddFilestorageAttachmentFileIdIndex` adds the index `idx_<table>_file_id` on
+`(file_id)`, which the cascade from `filestorage_file` uses to find a removed file's links. Until now PostgreSQL and
+SQLite read the whole link table for that.
+
+- **MySQL and MariaDB:** nothing changes — InnoDB already keeps an index on the foreign key column, the migration
+  finds it and only records itself.
+- **PostgreSQL, large table:** a plain `CREATE INDEX` blocks writes to the table while it builds. Create the index
+  first, outside the migration, and the migration will find it and add nothing:
+
+  ```sql
+  CREATE INDEX CONCURRENTLY idx_filestorage_attachment_file_id ON filestorage_attachment (file_id);
+  ```
+
+- The order against the code deploy does not matter: the code does not depend on the index.
+
 ## 0.5.x → 0.6.0
 
 1. Requires `rasuvaeff/yii3-filestorage` `^0.10` and `rasuvaeff/yii3-filestorage-db` `^0.4` — see their CHANGELOGs and `-db`'s `UPGRADE.md` (it adds its own migration and the same null-scope refusal).
