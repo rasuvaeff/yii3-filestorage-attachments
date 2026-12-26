@@ -10,8 +10,8 @@ polymorphic attachment case without requiring Active Record.
 composer require rasuvaeff/yii3-filestorage-attachments
 ```
 
-The package requires `rasuvaeff/yii3-filestorage` `^0.11` and
-`rasuvaeff/yii3-filestorage-db` `^0.5`. It works on the databases `-db`
+The package requires `rasuvaeff/yii3-filestorage` `^1.0` and
+`rasuvaeff/yii3-filestorage-db` `^1.0`. It works on the databases `-db`
 supports, a closed list: SQLite, MySQL 8.0.17+, MariaDB 10.4+ and PostgreSQL
 (CI runs MySQL 8.4, MariaDB 11.8 and PostgreSQL 17). Run the `-db` migrations
 first, then register this package's migration namespace:

@@ -1,5 +1,10 @@
 # Upgrade
 
+## 0.7 → 1.0
+
+Nothing to change in code or data, no migration. Requires `rasuvaeff/yii3-filestorage` and
+`rasuvaeff/yii3-filestorage-db` `^1.0`; raise the family together.
+
 ## 0.6.x → 0.7.0
 
 Requires `rasuvaeff/yii3-filestorage` `^0.11` and `rasuvaeff/yii3-filestorage-db` `^0.5` — read their `UPGRADE.md`

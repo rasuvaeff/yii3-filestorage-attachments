@@ -2,6 +2,12 @@
 
 All notable changes to this package are documented here.
 
+## 1.0.0 — 2026-12-27
+
+No API change since 0.7.0: this release starts the SemVer promise.
+
+- **Changed:** requires `rasuvaeff/yii3-filestorage` `^1.0` and `rasuvaeff/yii3-filestorage-db` `^1.0`.
+
 ## 0.7.0 — 2026-12-26
 
 The API freeze before 1.0. Breaking; see `UPGRADE.md`.
