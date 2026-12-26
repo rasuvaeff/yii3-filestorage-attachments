@@ -2,6 +2,11 @@
 
 All notable changes to this package are documented here.
 
+## Unreleased
+
+- **Fixed:** on MySQL and MariaDB a file id was compared by the default collation of `file_id` and `filestorage_file.id`, which ignores case and accents (MariaDB's also trailing spaces). `attach()` of a `File` with the id `ABC` linked the file `abc` under an id it does not have, and `detach()` of `ABC` removed the link of `abc`. `attach()` now requires the visible file's id to be exactly the one handed over (`InvalidArgumentException` otherwise, as for any invisible file) — also with `yii3-filestorage-db` 0.4.0, whose `find()` answers for the other spelling — and `detach()` adds `CAST(file_id AS BINARY) = :id` on the MySQL driver; the link is still found through the unique key (`EXPLAIN` on MySQL 8.4 and MariaDB 11.8). `sync()` and `forOwner()` were exact already and are now pinned on all three servers. No migration: `M261128000000MakeFilestorageAttachmentKeysCaseSensitive` leaves `file_id` alone because the foreign key needs the file table's collation. PostgreSQL and SQLite compared exactly already.
+- Tests: `forOwner()` is pinned to one file query for all of an owner's links (it has read them with a single `findMany()` since 0.6.0; nothing counted the statements).
+
 ## 0.6.0 — 2026-11-28
 
 Pre-1.0 review fixes (#20).

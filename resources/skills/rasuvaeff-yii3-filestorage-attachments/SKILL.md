@@ -37,3 +37,9 @@ links to missing files, then adds the cascading foreign key there (a no-op on
 SQLite, PostgreSQL and MariaDB 10.5+, which create the key from the column
 clause). Without it, removing a file on MySQL leaves
 its links behind.
+
+File ids are compared byte for byte, in code rather than by a migration
+(`file_id` must keep the file table's collation for the foreign key): pass
+`File` objects as the repository returned them. `attach()`/`sync()` refuse an
+id that differs from a visible file's only in case, and `detach()` removes
+only the link with exactly that id.
