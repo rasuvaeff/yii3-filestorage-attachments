@@ -2,7 +2,7 @@
 
 All notable changes to this package are documented here.
 
-## Unreleased
+## 0.7.0 — 2026-12-26
 
 The API freeze before 1.0. Breaking; see `UPGRADE.md`.
 
