@@ -10,9 +10,11 @@ polymorphic attachment case without requiring Active Record.
 composer require rasuvaeff/yii3-filestorage-attachments
 ```
 
-The package requires `rasuvaeff/yii3-filestorage` `^0.10` and
-`rasuvaeff/yii3-filestorage-db` `^0.4`. Run the `-db` migrations first, then
-register this package's migration namespace:
+The package requires `rasuvaeff/yii3-filestorage` `^0.11` and
+`rasuvaeff/yii3-filestorage-db` `^0.5`. It works on the databases `-db`
+supports, a closed list: SQLite, MySQL 8.0.17+, MariaDB 10.4+ and PostgreSQL
+(CI runs MySQL 8.4, MariaDB 11.8 and PostgreSQL 17). Run the `-db` migrations
+first, then register this package's migration namespace:
 
 ```php
 MigrationService::class => [
@@ -50,6 +52,25 @@ $attachments->detach(
     role: 'invoice',
 );
 ```
+
+An owner is three strings, compared byte for byte and limited in bytes, not
+characters:
+
+| Argument | At most | Notes |
+|---|---|---|
+| `ownerType` | 128 bytes | Non-empty, no NUL byte |
+| `ownerId` | 191 bytes | Non-empty, no NUL byte |
+| `role` | 64 bytes | Non-empty, no NUL byte; `'default'` when left out |
+
+Anything else is an `InvalidArgumentException` before the database is asked.
+A file that cannot be attached is a different mistake and has its own
+exception, `Exception\FileNotAttachableException` (an
+`InvalidArgumentException` too, and a member of core's `FilestorageException`
+family): `attach()` and `sync()` throw it when the file is not visible in the
+current scope — it does not exist, belongs to another tenant, or was handed
+over under another spelling of its id — and when the file was removed between
+that check and the insert, in which case the driver's exception is its
+previous one.
 
 `attach()` is idempotent and returns `false` when the exact link already
 exists. `forOwner()` returns `list<Attachment>` in insertion order; omit
@@ -134,7 +155,7 @@ to owner tables.
 > `attach()` with the id `ABC` was linked as the file `abc`, and
 > `detach()` of `ABC` removed the link of `abc`. Since 0.6.1 `attach()` and
 > `sync()` refuse a file whose id is not exactly a visible file's
-> (`InvalidArgumentException`), `detach()` removes only the link with exactly
+> (`FileNotAttachableException`), `detach()` removes only the link with exactly
 > that id, and `forOwner()` never lists a link under another spelling of a
 > file's id. No migration is involved. On those servers two file ids that
 > differ only in case still cannot both exist (see `yii3-filestorage-db`); the
@@ -146,6 +167,20 @@ to owner tables.
 Set `rasuvaeff/yii3-filestorage-attachments.attachmentTable` and `tablePrefix`
 in application params when the defaults conflict. The migration and runtime
 service resolve the same typed `AttachmentTableName`.
+
+`tablePrefix` is this package's own: the `tablePrefix` of
+`rasuvaeff/yii3-filestorage-db` is **not** inherited. An installation that
+prefixes the file tables has to set the same prefix here too, or the link
+table is created without it:
+
+```php
+// config/common/params.php
+'rasuvaeff/yii3-filestorage-db' => ['tablePrefix' => 'app_'],
+'rasuvaeff/yii3-filestorage-attachments' => ['tablePrefix' => 'app_'],
+```
+
+The foreign key follows `-db`'s file table name on its own — the migration
+takes it from `FileTableName`.
 
 With no scope provider, links use an internal empty scope key. With a bound
 `FileScopeProviderInterface`, every operation is restricted to its current

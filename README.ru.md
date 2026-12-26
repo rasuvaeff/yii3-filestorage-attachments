@@ -10,9 +10,12 @@ Yii3 Filestorage с произвольными владельцами. Он по
 composer require rasuvaeff/yii3-filestorage-attachments
 ```
 
-Пакет требует `rasuvaeff/yii3-filestorage` `^0.10` и
-`rasuvaeff/yii3-filestorage-db` `^0.4`. Сначала примените миграции `-db`,
-затем зарегистрируйте namespace миграций этого пакета:
+Пакет требует `rasuvaeff/yii3-filestorage` `^0.11` и
+`rasuvaeff/yii3-filestorage-db` `^0.5`. Он работает на базах данных, которые
+поддерживает `-db`, — это закрытый список: SQLite, MySQL 8.0.17+, MariaDB 10.4+
+и PostgreSQL (CI гоняет MySQL 8.4, MariaDB 11.8 и PostgreSQL 17). Сначала
+примените миграции `-db`, затем зарегистрируйте namespace миграций этого
+пакета:
 
 ```php
 MigrationService::class => [
@@ -43,6 +46,24 @@ $invoices = $attachments->forOwner(
     role: 'invoice',
 );
 ```
+
+Владелец — это три строки, они сравниваются побайтно и ограничены в байтах, а
+не в символах:
+
+| Аргумент | Не больше | Примечания |
+|---|---|---|
+| `ownerType` | 128 байт | Непустой, без NUL-байта |
+| `ownerId` | 191 байт | Непустой, без NUL-байта |
+| `role` | 64 байта | Непустой, без NUL-байта; `'default'`, если не указан |
+
+Всё остальное — `InvalidArgumentException` до обращения к базе. Файл, который
+нельзя привязать, — другая ошибка, и у неё своё исключение,
+`Exception\FileNotAttachableException` (тоже `InvalidArgumentException` и
+член семейства `FilestorageException` ядра): `attach()` и `sync()` бросают
+его, когда файл не виден в текущем scope — его нет, он принадлежит другому
+тенанту или передан под другим написанием id, — и когда файл удалили между
+этой проверкой и вставкой; тогда исключение драйвера лежит в нём как
+предыдущее.
 
 `attach()` идемпотентен и возвращает `false`, если такая связь уже есть.
 `forOwner()` возвращает `list<Attachment>` в порядке добавления; без `role`
@@ -127,7 +148,7 @@ $result = $attachments->sync(
 > переданный в `attach()`, привязывался как файл `abc`, а `detach()` для `ABC`
 > удалял связь файла `abc`. С 0.6.1 `attach()` и `sync()` отклоняют файл, чей
 > id не совпадает в точности с id видимого файла
-> (`InvalidArgumentException`), `detach()` удаляет только связь ровно с этим
+> (`FileNotAttachableException`), `detach()` удаляет только связь ровно с этим
 > id, а `forOwner()` никогда не показывает связь под другим написанием id
 > файла. Миграции для этого нет. На этих серверах два id файла, отличающиеся
 > только регистром, по-прежнему не могут существовать одновременно (см.
@@ -139,6 +160,20 @@ $result = $attachments->sync(
 При конфликте имён настройте параметры
 `rasuvaeff/yii3-filestorage-attachments.attachmentTable` и `tablePrefix`.
 Миграция и runtime используют один типизированный `AttachmentTableName`.
+
+`tablePrefix` у этого пакета свой: `tablePrefix` пакета
+`rasuvaeff/yii3-filestorage-db` **не** наследуется. Установка, которая задаёт
+префикс таблицам файлов, должна задать тот же префикс и здесь, иначе таблица
+связей будет создана без него:
+
+```php
+// config/common/params.php
+'rasuvaeff/yii3-filestorage-db' => ['tablePrefix' => 'app_'],
+'rasuvaeff/yii3-filestorage-attachments' => ['tablePrefix' => 'app_'],
+```
+
+Внешний ключ сам следует за именем таблицы файлов из `-db` — миграция берёт
+его из `FileTableName`.
 
 Без scope provider связи используют внутренний пустой ключ scope. При наличии
 `FileScopeProviderInterface` каждая операция ограничена текущим scope, а файл

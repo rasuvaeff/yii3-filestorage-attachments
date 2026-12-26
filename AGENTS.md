@@ -5,8 +5,10 @@ Guidance for AI agents working on this package. Read before changing code.
 `rasuvaeff/yii3-filestorage-attachments` stores owner-to-file links for
 `rasuvaeff/yii3-filestorage` without an Active Record dependency. The public
 namespace is `Rasuvaeff\Yii3FilestorageAttachments`; the main API is
-`Attachments`, `Attachment`, `AttachmentTableName` and the migrations under
-`src/Migration/`.
+`Attachments`, `Attachment`, `AttachmentTableName`,
+`Exception\FileNotAttachableException` and the migrations under
+`src/Migration/`. `ExactCollation`, `ExactFileId` and `ForeignKeyViolation` are
+`@internal`.
 
 The package depends on `yii3-filestorage-db` and uses its scoped
 `DbRepository`. It owns only the attachment table and its `Attachments` service;
@@ -88,6 +90,23 @@ public contract and must stay runnable.
   file table with `COLLATE NOCASE` on `id`
   (`AttachmentsTest::makeFileIdsIgnoreCase()`), and the MySQL statement is
   read off `QueryLog` behind an `ImpersonatingConnection`.
+- **"This file cannot be attached" is one exception.**
+  `FileNotAttachableException` (an `InvalidArgumentException` and a
+  `FilestorageException`) for both ways of finding out: the scoped look-up of
+  `attach()`/`sync()` did not see the file, or the insert failed on the file
+  foreign key because the file was removed in between. The second is decided
+  by `ForeignKeyViolation::caused()` from the driver's own answer — MySQL and
+  MariaDB code 1452, PostgreSQL SQLSTATE 23503, both naming `file_id`; SQLite
+  code 19 with `FOREIGN KEY constraint failed` — never by looking the file up
+  again: under REPEATABLE READ that read answers from a snapshot which still
+  shows the file. The order in the `catch` matters: `linkExists()` first (the
+  exact link is idempotent), then the classifier, then the driver's exception
+  as it is. Owner strings stay plain `InvalidArgumentException`. The race is
+  reproduced with a `BEFORE INSERT` trigger that deletes the file — in the
+  unit suite on SQLite and in `CrossDatabaseMigrationTest` on the servers.
+- **The package depends on the concrete `DbRepository`, on purpose:**
+  `usesConnection()`, `FileTableName` and the foreign key to its table. Do not
+  abstract that away. `tablePrefix` here is not inherited from `-db`.
 - The file FK is inline because SQLite cannot add a foreign key with a later
   `ALTER TABLE`. MySQL parses that inline `REFERENCES` and **ignores** it
   (MariaDB 10.5+ creates the key, like PostgreSQL), so `M261127000000AddFilestorageAttachmentFileForeignKey` adds the
