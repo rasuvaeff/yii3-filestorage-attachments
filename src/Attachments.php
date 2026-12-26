@@ -7,6 +7,7 @@ namespace Rasuvaeff\Yii3FilestorageAttachments;
 use InvalidArgumentException;
 use Rasuvaeff\Yii3Filestorage\File;
 use Rasuvaeff\Yii3Filestorage\Repository\FileScopeProviderInterface;
+use Rasuvaeff\Yii3FilestorageAttachments\Exception\FileNotAttachableException;
 use Rasuvaeff\Yii3FilestorageDb\DbRepository;
 use Rasuvaeff\Yii3FilestorageDb\Exception\MissingScopeException;
 use Yiisoft\Db\Connection\ConnectionInterface;
@@ -53,7 +54,10 @@ final readonly class Attachments
      * @param non-empty-string $ownerId
      * @param non-empty-string $role
      *
-     * @throws InvalidArgumentException
+     * @throws FileNotAttachableException When the file is not visible in the
+     *         current scope, or was removed while it was being attached.
+     * @throws InvalidArgumentException When the owner type, owner id or role
+     *         is not acceptable.
      */
     public function attach(File $file, string $ownerType, string $ownerId, string $role = 'default'): bool
     {
@@ -65,7 +69,7 @@ final readonly class Attachments
         // under an id it does not have.
         $found = $this->files->find($file->id);
         if (!$found instanceof File || $found->id !== $file->id) {
-            throw new InvalidArgumentException(sprintf('File "%s" is not visible in the current scope', $file->id));
+            throw $this->notVisible($file->id);
         }
 
         $row = [
@@ -89,7 +93,7 @@ final readonly class Attachments
                 return false;
             }
 
-            throw $exception;
+            throw $this->insertFailure($file->id, $exception);
         }
     }
 
@@ -142,7 +146,11 @@ final readonly class Attachments
      *
      * @return array{added: int, removed: int}
      *
-     * @throws InvalidArgumentException
+     * @throws FileNotAttachableException When a file is not visible in the
+     *         current scope — before anything is written — or was removed
+     *         while the set was being written; the transaction is rolled back.
+     * @throws InvalidArgumentException When the owner type, owner id or role
+     *         is not acceptable.
      */
     public function sync(array $files, string $ownerType, string $ownerId, string $role = 'default'): array
     {
@@ -158,7 +166,7 @@ final readonly class Attachments
         }
         foreach ($keepIds as $id) {
             if (!isset($visible[$id])) {
-                throw new InvalidArgumentException(sprintf('File "%s" is not visible in the current scope', $id));
+                throw $this->notVisible($id);
             }
         }
 
@@ -202,7 +210,7 @@ final readonly class Attachments
                     // link — won the unique-key race; only the exact
                     // surviving link is idempotent, everything else is real.
                     if (!$this->linkExists($row)) {
-                        throw $exception;
+                        throw $this->insertFailure($file->id, $exception);
                     }
                 }
             }
@@ -322,6 +330,30 @@ final readonly class Attachments
             . 'Establish the tenant first',
             FileScopeProviderInterface::class,
         ));
+    }
+
+    private function notVisible(string $fileId): FileNotAttachableException
+    {
+        return new FileNotAttachableException(sprintf('File "%s" is not visible in the current scope', $fileId));
+    }
+
+    /**
+     * What a link insert that failed, and left no such link behind, means.
+     * The foreign key refusing it is the file having been removed since the
+     * look-up — the same answer as the look-up not finding it, said by the
+     * same exception. Anything else is not about the file and stays the
+     * driver's.
+     */
+    private function insertFailure(string $fileId, IntegrityException $exception): IntegrityException|FileNotAttachableException
+    {
+        if (!ForeignKeyViolation::caused($this->db, $exception)) {
+            return $exception;
+        }
+
+        return new FileNotAttachableException(
+            sprintf('File "%s" is no longer there: it was removed while it was being attached', $fileId),
+            previous: $exception,
+        );
     }
 
     /** @param array<string, string> $row */
