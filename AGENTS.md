@@ -74,6 +74,20 @@ public contract and must stay runnable.
   (`utf8mb4_0900_bin` / MariaDB `utf8mb4_nopad_bin`, never `utf8mb4_bin`, which
   ignores trailing spaces; `file_id` excepted — the FK needs the file table's
   collation).
+- **A file id is matched byte for byte, without a migration.** `file_id`
+  cannot take a binary collation (see above), so the code compares exactly
+  instead: `attach()` checks that the file the repository found has exactly
+  the id it was handed (`-db` 0.4.0's `find()` answers for `ABC` with the row
+  `abc` on MySQL/MariaDB; 0.4.1 is exact by itself), `detach()` builds its
+  predicate through `ExactFileId::condition()` (`CAST(file_id AS BINARY) =
+  :id` beside the key predicate on the MySQL driver — the unique key is still
+  what `EXPLAIN` shows), and `sync()`/`forOwner()` rely on
+  `DbRepository::findMany()`, which decides in PHP. A new statement that
+  picks a link by `file_id` goes through `ExactFileId` too. Under mutation
+  (SQLite only) the case-folding repository is reproduced by rebuilding the
+  file table with `COLLATE NOCASE` on `id`
+  (`AttachmentsTest::makeFileIdsIgnoreCase()`), and the MySQL statement is
+  read off `QueryLog` behind an `ImpersonatingConnection`.
 - The file FK is inline because SQLite cannot add a foreign key with a later
   `ALTER TABLE`. MySQL parses that inline `REFERENCES` and **ignores** it
   (MariaDB 10.5+ creates the key, like PostgreSQL), so `M261127000000AddFilestorageAttachmentFileForeignKey` adds the

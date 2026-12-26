@@ -46,7 +46,8 @@ final readonly class Attachments
      * Adds a link, returning false when the exact link already exists.
      *
      * The scoped repository lookup prevents a caller from linking a file row
-     * belonging to another tenant. The unique index handles concurrent callers.
+     * belonging to another tenant, or one whose id differs from the file's
+     * only in case. The unique index handles concurrent callers.
      *
      * @param non-empty-string $ownerType
      * @param non-empty-string $ownerId
@@ -57,7 +58,13 @@ final readonly class Attachments
     public function attach(File $file, string $ownerType, string $ownerId, string $role = 'default'): bool
     {
         $this->validateOwner($ownerType, $ownerId, $role);
-        if (!$this->files->find($file->id) instanceof File) {
+        // The id is compared here as well: on MySQL and MariaDB the file
+        // table's primary key ignores case and accents, and a repository that
+        // looks the row up with a plain `id = :id` (`-db` before 0.4.1) answers
+        // for `ABC` with the file `abc` — the link would then attach that file
+        // under an id it does not have.
+        $found = $this->files->find($file->id);
+        if (!$found instanceof File || $found->id !== $file->id) {
             throw new InvalidArgumentException(sprintf('File "%s" is not visible in the current scope', $file->id));
         }
 
@@ -97,13 +104,19 @@ final readonly class Attachments
     {
         $this->validateOwner($ownerType, $ownerId, $role);
 
-        return $this->db->createCommand()->delete($this->table, [
-            'scope_id' => $this->scopeKey(),
-            'owner_type' => $ownerType,
-            'owner_id' => $ownerId,
-            'role' => $role,
-            'file_id' => $file->id,
-        ])->execute() > 0;
+        // exactly this file's link: on MySQL and MariaDB `file_id = 'ABC'`
+        // alone would also remove the link of the file `abc`
+        return $this->db->createCommand()->delete($this->table, ExactFileId::condition(
+            db: $this->db,
+            link: [
+                'scope_id' => $this->scopeKey(),
+                'owner_type' => $ownerType,
+                'owner_id' => $ownerId,
+                'role' => $role,
+                'file_id' => $file->id,
+            ],
+            fileId: $file->id,
+        ))->execute() > 0;
     }
 
     /**
@@ -246,6 +259,9 @@ final readonly class Attachments
         // (its link cascades) or is outside the scope; either way it is
         // skipped, as before. A file linked under two roles is asked for
         // twice; findMany() drops the repeat, and the map is keyed by id.
+        // findMany() compares ids exactly, so a link whose `file_id` differs
+        // from the file's id only in case (MySQL and MariaDB accept such a
+        // row) is never listed as that file.
         $files = [];
         foreach ($this->files->findMany(array_column($links, 0)) as $file) {
             $files[$file->id] = $file;

@@ -29,4 +29,14 @@ per connection; on MySQL the constraint comes from
 `M261127000000AddFilestorageAttachmentFileForeignKey`). Owner deletion is application-owned and calls
 `detachOwner()`.
 
+File ids are compared byte for byte. `file_id` keeps the collation of
+`filestorage_file.id` (the foreign key needs it), which on MySQL/MariaDB
+ignores case and accents: `attach()` and `sync()` refuse a `File` whose id is
+not exactly a visible file's (`InvalidArgumentException`), `detach()` adds
+`CAST(file_id AS BINARY) = :id` on the MySQL driver so `ABC` never removes the
+link of `abc`, and `forOwner()` never lists a link under another spelling of a
+file's id. No migration. Two file ids differing only in case still cannot both
+exist on those servers (`yii3-filestorage-db`); the bundled id generators
+produce lowercase UUIDs.
+
 Run `yii3-filestorage-db`'s file migration before this package migration.

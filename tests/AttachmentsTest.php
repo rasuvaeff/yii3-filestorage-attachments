@@ -8,9 +8,13 @@ use InvalidArgumentException;
 use Rasuvaeff\Yii3Filestorage\Repository\FileScopeProviderInterface;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachment;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachments;
+use Rasuvaeff\Yii3FilestorageAttachments\ExactFileId;
+use Rasuvaeff\Yii3FilestorageAttachments\Migration\M260814000000CreateFilestorageAttachmentTable;
 use Rasuvaeff\Yii3FilestorageAttachments\Tests\Support\FixedScope;
+use Rasuvaeff\Yii3FilestorageAttachments\Tests\Support\ImpersonatingConnection;
 use Rasuvaeff\Yii3FilestorageAttachments\Tests\Support\QueryLog;
 use Rasuvaeff\Yii3FilestorageAttachments\Tests\Support\SqliteDatabase;
+use Rasuvaeff\Yii3FilestorageDb\DbRepository;
 use Rasuvaeff\Yii3FilestorageDb\Exception\MissingScopeException;
 use Testo\Assert;
 use Testo\Codecov\Covers;
@@ -21,10 +25,14 @@ use Testo\Lifecycle\BeforeTest;
 use Testo\Test;
 use Yiisoft\Db\Driver\Pdo\PdoConnectionInterface;
 use Yiisoft\Db\Exception\IntegrityException;
+use Yiisoft\Db\Migration\Informer\NullMigrationInformer;
+use Yiisoft\Db\Migration\MigrationBuilder;
+use Yiisoft\Db\Query\Query;
 
 #[Test]
 #[Covers(Attachments::class)]
 #[Covers(Attachment::class)]
+#[Covers(ExactFileId::class)]
 final class AttachmentsTest
 {
     private SqliteDatabase $database;
@@ -257,6 +265,105 @@ final class AttachmentsTest
 
         Assert::same($result, ['added' => 1, 'removed' => 1]);
         Assert::same(count($tenantB->forOwner('order', 'order-1', 'invoice')), 2);
+    }
+
+    /**
+     * Review pass 1 C2: listing an owner's files read them one `find()` per
+     * link. One scoped `findMany()` answers for every link, whatever the
+     * number of links and roles.
+     */
+    public function forOwnerReadsItsFilesInOneQuery(): void
+    {
+        foreach (['file-1', 'file-2', 'file-3', 'file-4'] as $i => $id) {
+            $file = SqliteDatabase::file($id, "sha/da/39/{$i}");
+            $this->database->files->save($file);
+            $this->attachments->attach($file, 'order', 'order-1', $i < 2 ? 'invoice' : 'receipt');
+        }
+        $log = new QueryLog();
+        $this->database->db->setLogger($log);
+
+        $listed = $this->attachments->forOwner('order', 'order-1');
+
+        Assert::same(
+            array_map(static fn(Attachment $attachment): string => $attachment->file->id, $listed),
+            ['file-1', 'file-2', 'file-3', 'file-4'],
+        );
+        Assert::same($log->selectsFrom('filestorage_file'), 1);
+        Assert::same($log->selectsFrom('filestorage_attachment'), 1);
+    }
+
+    /**
+     * An id is a byte string: `ABC` is not the file `abc`, whatever is asked
+     * of its links. SQLite compares that way by itself; this pins the contract
+     * here, and `CrossDatabaseMigrationTest` on the servers that do not.
+     */
+    public function aFileIdDifferingOnlyInCaseIsAnotherFile(): void
+    {
+        $lower = SqliteDatabase::file('abc');
+        $upper = SqliteDatabase::file('ABC');
+        $this->database->files->save($lower);
+        $this->attachments->attach($lower, 'order', 'order-1');
+
+        Assert::false($this->attachments->detach($upper, 'order', 'order-1'));
+        Assert::same(
+            array_map(
+                static fn(Attachment $attachment): string => $attachment->file->id,
+                $this->attachments->forOwner('order', 'order-1'),
+            ),
+            ['abc'],
+        );
+
+        Expect::exception(InvalidArgumentException::class)->withMessage('File "ABC" is not visible in the current scope');
+
+        $this->attachments->attach($upper, 'order', 'order-1');
+    }
+
+    /**
+     * On MySQL and MariaDB the file table's primary key ignores case, and a
+     * repository that looks a row up with a plain `id = :id` answers for
+     * `ABC` with the file `abc`. `attach()` must not take that for the file it
+     * was handed: the link would attach `abc` under an id it does not have.
+     */
+    public function attachRefusesAFileTheRepositoryFindsUnderAnotherSpellingOfItsId(): void
+    {
+        $this->makeFileIdsIgnoreCase();
+        $this->database->files->save(SqliteDatabase::file('abc'));
+        // the premise: this repository answers for `ABC` with the file `abc`
+        Assert::same($this->database->files->find('ABC')?->id, 'abc');
+
+        $refused = null;
+
+        try {
+            $this->attachments->attach(SqliteDatabase::file('ABC'), 'order', 'order-1');
+        } catch (InvalidArgumentException $exception) {
+            $refused = $exception->getMessage();
+        }
+
+        Assert::same($refused, 'File "ABC" is not visible in the current scope');
+        Assert::same((new Query($this->database->db))->from('filestorage_attachment')->count(), 0);
+        Assert::true($this->attachments->attach(SqliteDatabase::file('abc'), 'order', 'order-1'));
+    }
+
+    /**
+     * `file_id` has the collation of the file table's primary key, so on
+     * MySQL and MariaDB `file_id = 'ABC'` also matches the link of the file
+     * `abc`. There the delete compares the id as bytes too. SQLite has no
+     * such cast, so the statement is read rather than run against a link.
+     */
+    public function detachComparesTheFileIdAsBytesOnTheMysqlDriver(): void
+    {
+        $log = new QueryLog();
+        $this->database->db->setLogger($log);
+        $mysql = new ImpersonatingConnection($this->database->db, 'mysql');
+        $attachments = new Attachments(db: $mysql, files: new DbRepository($mysql), scopes: new FixedScope('acme'));
+
+        $attachments->detach(SqliteDatabase::file('ABC'), 'order', 'order-1', 'invoice');
+
+        Assert::same($log->statements, [
+            'DELETE FROM "filestorage_attachment" WHERE (("scope_id" = \'acme\') AND ("owner_type" = \'order\')'
+            . ' AND ("owner_id" = \'order-1\') AND ("role" = \'invoice\') AND ("file_id" = \'ABC\'))'
+            . ' AND (CAST("file_id" AS BINARY) = \'ABC\')',
+        ]);
     }
 
     public function detachAndDetachOwnerAreScopedToTheOwner(): void
@@ -520,5 +627,27 @@ final class AttachmentsTest
         yield 'empty type' => ['', 'owner-1', 'default', 'Invalid owner type'];
         yield 'empty id' => ['order', '', 'default', 'Owner id'];
         yield 'empty role' => ['order', 'owner-1', '', 'Role'];
+    }
+
+    /**
+     * The file table as MySQL and MariaDB compare it: an id that ignores case.
+     * Built from the DDL the migration produced, so it cannot drift from the
+     * schema; the attachment table is recreated to reference the new one.
+     */
+    private function makeFileIdsIgnoreCase(): void
+    {
+        $db = $this->database->db;
+        $ddl = (string) $db
+            ->createCommand("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'filestorage_file'")
+            ->queryScalar();
+        $folding = str_replace('NOT NULL PRIMARY KEY', 'NOT NULL PRIMARY KEY COLLATE NOCASE', $ddl, $replaced);
+        Assert::same($replaced, 1);
+
+        $db->createCommand('DROP TABLE filestorage_attachment')->execute();
+        $db->createCommand('DROP TABLE filestorage_file')->execute();
+        $db->createCommand($folding)->execute();
+        (new M260814000000CreateFilestorageAttachmentTable())->up(
+            new MigrationBuilder(db: $db, informer: new NullMigrationInformer()),
+        );
     }
 }

@@ -115,6 +115,19 @@ to owner tables.
 > it meanwhile (see `UPGRADE.md`). It does nothing on SQLite and PostgreSQL,
 > which already compare exactly.
 
+> **File ids are compared byte for byte.** `file_id` keeps the collation of
+> `filestorage_file.id` — a foreign key needs both sides alike — and on MySQL
+> and MariaDB that collation ignores case and accents. A `File` handed to
+> `attach()` with the id `ABC` was linked as the file `abc`, and
+> `detach()` of `ABC` removed the link of `abc`. Since 0.6.1 `attach()` and
+> `sync()` refuse a file whose id is not exactly a visible file's
+> (`InvalidArgumentException`), `detach()` removes only the link with exactly
+> that id, and `forOwner()` never lists a link under another spelling of a
+> file's id. No migration is involved. On those servers two file ids that
+> differ only in case still cannot both exist (see `yii3-filestorage-db`); the
+> bundled id generators produce lowercase UUIDs, so only a custom generator
+> can run into it.
+
 ## Table names and scope
 
 Set `rasuvaeff/yii3-filestorage-attachments.attachmentTable` and `tablePrefix`

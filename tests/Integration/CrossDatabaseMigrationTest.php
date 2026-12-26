@@ -6,6 +6,7 @@ namespace Rasuvaeff\Yii3FilestorageAttachments\Tests\Integration;
 
 use DateInterval;
 use DateTimeImmutable;
+use InvalidArgumentException;
 use Nyholm\Psr7\Factory\Psr17Factory;
 use Rasuvaeff\Yii3Filestorage\File;
 use Rasuvaeff\Yii3Filestorage\Id\Uuid7IdGenerator;
@@ -19,6 +20,7 @@ use Rasuvaeff\Yii3Filestorage\Test\InMemoryStore;
 use Rasuvaeff\Yii3Filestorage\Upload;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachment;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachments;
+use Rasuvaeff\Yii3FilestorageAttachments\ExactFileId;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M260814000000CreateFilestorageAttachmentTable;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261127000000AddFilestorageAttachmentFileForeignKey;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261128000000MakeFilestorageAttachmentKeysCaseSensitive;
@@ -128,6 +130,7 @@ final class CrossDatabaseMigrationTest
             $keys->up($builder);
             $this->ownersDifferingOnlyInCaseAreApart($attachments, $storage);
             $this->ownersDifferingOnlyInTrailingSpaceAreApart($attachments, $storage);
+            $this->fileIdsDifferingOnlyInCaseAreApart($database, $db, $attachments, $repository);
             $keys->down($builder);
 
             $foreignKey->down($builder);
@@ -195,6 +198,99 @@ final class CrossDatabaseMigrationTest
         Assert::same(\count($attachments->forOwner('post', '42')), 2);
         Assert::same($attachments->detachOwner('post ', '42'), 1);
         Assert::same($attachments->detachOwner('post', '42'), 2);
+    }
+
+    /**
+     * `file_id` and the file table's primary key keep the default collation —
+     * a foreign key needs both sides alike — and on MySQL and MariaDB that
+     * one ignores case and accents (on MariaDB trailing spaces too). A file
+     * handed over with the id `ABC` was attached as the file `abc`, and
+     * detaching `ABC` removed the link of `abc`. The id is compared byte for
+     * byte now; PostgreSQL always did.
+     *
+     * @param 'mysql'|'mariadb'|'pgsql' $database
+     */
+    private function fileIdsDifferingOnlyInCaseAreApart(
+        string $database,
+        ConnectionInterface $db,
+        Attachments $attachments,
+        DbRepository $repository,
+    ): void {
+        $ids = static fn(array $listed): array => array_map(static fn(Attachment $a): string => $a->file->id, $listed);
+        $lower = $this->file('abc');
+        $repository->save($lower);
+        Assert::true($attachments->attach($lower, 'post', 'case'));
+
+        foreach (['ABC', 'Abc', 'ábc', 'abc '] as $id) {
+            // never saved: there is no such file, only one whose id folds to it
+            $other = $this->file($id);
+            $label = "\"{$id}\" is not \"abc\"";
+            $refusal = sprintf('File "%s" is not visible in the current scope', $id);
+
+            foreach (['case', 'elsewhere'] as $ownerId) {
+                $refused = null;
+
+                try {
+                    $attachments->attach($other, 'post', $ownerId);
+                } catch (InvalidArgumentException $exception) {
+                    $refused = $exception->getMessage();
+                }
+
+                Assert::same($refused, $refusal, $label);
+            }
+
+            $refused = null;
+
+            try {
+                $attachments->sync([$other], 'post', 'case');
+            } catch (InvalidArgumentException $exception) {
+                $refused = $exception->getMessage();
+            }
+
+            Assert::same($refused, $refusal, $label);
+            Assert::false($attachments->detach($other, 'post', 'case'), $label);
+            Assert::same($attachments->forOwner('post', 'elsewhere'), [], $label);
+            Assert::same($ids($attachments->forOwner('post', 'case')), ['abc'], $label);
+        }
+
+        if ($database !== 'pgsql') {
+            // A row MySQL and MariaDB accept — their foreign key compares by
+            // the collation as well — and the kind attach() used to write.
+            // It is not a link of the file `abc`, and only its own spelling
+            // removes it.
+            $link = ['scope_id' => '', 'owner_type' => 'post', 'owner_id' => 'legacy', 'role' => 'default', 'file_id' => 'ABC'];
+            $db->createCommand()->insert(self::ATTACHMENTS, $link)->execute();
+
+            Assert::same($attachments->forOwner('post', 'legacy'), []);
+            Assert::false($attachments->detach($lower, 'post', 'legacy'));
+
+            // the binary comparison rides beside the key predicate: the link
+            // is still found through the unique key, not by scanning the table
+            /** @var array<string, mixed>|null $plan */
+            $plan = $db->createCommand('EXPLAIN ' . $db->createCommand()->delete(
+                self::ATTACHMENTS,
+                ExactFileId::condition($db, $link, 'ABC'),
+            )->getRawSql())->queryOne();
+            Assert::same($plan['key'] ?? null, 'uq_filestorage_attachment_link');
+
+            Assert::true($attachments->detach($this->file('ABC'), 'post', 'legacy'));
+        }
+
+        Assert::true($attachments->detach($lower, 'post', 'case'));
+        Assert::true($repository->delete('abc'));
+    }
+
+    private function file(string $id): File
+    {
+        return File::create(
+            id: $id,
+            storeName: 'upload',
+            groupName: 'common',
+            relativePath: 'g/' . bin2hex($id),
+            originalName: 'a.txt',
+            size: 1,
+            createdAt: new DateTimeImmutable('2026-01-01T00:00:00.000000+00:00'),
+        );
     }
 
     /**
