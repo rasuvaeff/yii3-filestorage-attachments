@@ -2,7 +2,7 @@
 
 All notable changes to this package are documented here.
 
-## Unreleased
+## 0.6.2 — 2026-12-26
 
 - **Upgrading:** run `migrate:up` — see `UPGRADE.md`.
 - **Fixed:** no index led with `file_id` — `idx_<table>_file` is `(scope_id, file_id)` and the unique key has it last — so on PostgreSQL and SQLite the `ON DELETE CASCADE` lookup read the whole link table for every removed file. New migration `M261227000000AddFilestorageAttachmentFileIdIndex` adds `idx_<table>_file_id` on `(file_id)`. It adds nothing where an index already leads with `file_id`: MySQL and MariaDB index a foreign key themselves (a second index would only cost writes), and an index created by hand counts too — so the migration is safe to re-run. `down()` drops only the index it names. `EXPLAIN` on PostgreSQL 17 for `SELECT`/`DELETE … WHERE file_id = ?` over 2,000 links: `Seq Scan` before, `Bitmap Index Scan on idx_filestorage_attachment_file_id` after; SQLite: `SCAN` before, `SEARCH … USING INDEX` after.
