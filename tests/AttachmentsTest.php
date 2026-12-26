@@ -5,10 +5,13 @@ declare(strict_types=1);
 namespace Rasuvaeff\Yii3FilestorageAttachments\Tests;
 
 use InvalidArgumentException;
+use Rasuvaeff\Yii3Filestorage\Exception\FilestorageException;
 use Rasuvaeff\Yii3Filestorage\Repository\FileScopeProviderInterface;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachment;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachments;
 use Rasuvaeff\Yii3FilestorageAttachments\ExactFileId;
+use Rasuvaeff\Yii3FilestorageAttachments\Exception\FileNotAttachableException;
+use Rasuvaeff\Yii3FilestorageAttachments\ForeignKeyViolation;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M260814000000CreateFilestorageAttachmentTable;
 use Rasuvaeff\Yii3FilestorageAttachments\Tests\Support\FixedScope;
 use Rasuvaeff\Yii3FilestorageAttachments\Tests\Support\ImpersonatingConnection;
@@ -33,6 +36,7 @@ use Yiisoft\Db\Query\Query;
 #[Covers(Attachments::class)]
 #[Covers(Attachment::class)]
 #[Covers(ExactFileId::class)]
+#[Covers(ForeignKeyViolation::class)]
 final class AttachmentsTest
 {
     private SqliteDatabase $database;
@@ -121,6 +125,90 @@ final class AttachmentsTest
         }
     }
 
+    /**
+     * "This file cannot be attached" is one exception, whichever way the
+     * package found out: the pre-check of `attach()` and of `sync()` did not
+     * see the file, or the file was removed between the pre-check and the
+     * insert and the foreign key refused the link. It is still an
+     * `InvalidArgumentException` — what a caller caught before — and a member
+     * of the family's marker interface. A bad owner string stays a plain
+     * `InvalidArgumentException`: that one is the caller's own argument.
+     */
+    public function aFileThatCannotBeAttachedIsOneException(): void
+    {
+        $ghost = SqliteDatabase::file('ghost');
+        $refusals = [];
+
+        foreach (
+            [
+                'attach' => fn() => $this->attachments->attach($ghost, 'order', 'order-1'),
+                'sync' => fn() => $this->attachments->sync([$ghost], 'order', 'order-1'),
+            ] as $how => $call
+        ) {
+            try {
+                $call();
+            } catch (FileNotAttachableException $e) {
+                $refusals[$how] = [$e->getMessage(), $e->getPrevious(), $e instanceof FilestorageException];
+            }
+        }
+
+        $expected = ['File "ghost" is not visible in the current scope', null, true];
+        Assert::same($refusals, ['attach' => $expected, 'sync' => $expected]);
+        Assert::true(is_subclass_of(FileNotAttachableException::class, InvalidArgumentException::class));
+
+        $owner = null;
+
+        try {
+            $this->attachments->attach($ghost, '', 'order-1');
+        } catch (InvalidArgumentException $e) {
+            $owner = $e;
+        }
+
+        Assert::same($owner instanceof \InvalidArgumentException ? $owner::class : null, InvalidArgumentException::class);
+    }
+
+    /**
+     * The race the pre-check cannot close: the file is there when it is
+     * looked up and gone when the link is inserted, and the foreign key says
+     * so. The trigger removes the file row at exactly that moment. It used to
+     * surface as the driver's `IntegrityException`, which told the caller
+     * nothing about which of its arguments was wrong.
+     */
+    #[DataProvider('writersProvider')]
+    public function aFileRemovedBetweenTheCheckAndTheInsertCannotBeAttached(string $method): void
+    {
+        $file = SqliteDatabase::file('file-1');
+        $this->database->files->save($file);
+        $this->removeTheFileJustBeforeItsLinkIsInserted();
+        $refused = null;
+
+        try {
+            $method === 'attach'
+                ? $this->attachments->attach($file, 'order', 'order-1')
+                : $this->attachments->sync([$file], 'order', 'order-1');
+        } catch (FileNotAttachableException $e) {
+            $refused = $e;
+        }
+
+        Assert::same(
+            $refused?->getMessage(),
+            'File "file-1" is no longer there: it was removed while it was being attached',
+        );
+        Assert::same($refused?->getCode(), 0);
+        Assert::instanceOf($refused?->getPrevious(), IntegrityException::class);
+        Assert::same((new Query($this->database->db))->from('filestorage_attachment')->count(), 0);
+    }
+
+    public static function writersProvider(): iterable
+    {
+        yield 'attach' => ['attach'];
+        yield 'sync' => ['sync'];
+    }
+
+    /**
+     * Any other integrity violation is not about the file, and stays what the
+     * driver reported.
+     */
     public function attachRethrowsAnIntegrityErrorThatIsNotAnExistingLink(): void
     {
         $file = SqliteDatabase::file('file-1');
@@ -139,6 +227,17 @@ final class AttachmentsTest
 
         Expect::exception(IntegrityException::class);
         $this->attachments->sync([$file], 'order', 'order-1', 'invoice');
+    }
+
+    private function removeTheFileJustBeforeItsLinkIsInserted(): void
+    {
+        $db = $this->database->db;
+        Assert::instanceOf($db, PdoConnectionInterface::class);
+        // straight to PDO: the SQLite command splits statements on `;`
+        $db->getActivePdo()->exec(
+            'CREATE TRIGGER vanish BEFORE INSERT ON filestorage_attachment '
+            . 'BEGIN DELETE FROM filestorage_file WHERE id = NEW.file_id; END',
+        );
     }
 
     private function rejectEveryInsert(): void

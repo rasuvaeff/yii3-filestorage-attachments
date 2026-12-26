@@ -2,6 +2,14 @@
 
 All notable changes to this package are documented here.
 
+## 0.7.0 — 2026-12-26
+
+The API freeze before 1.0. Breaking; see `UPGRADE.md`.
+
+- **Changed (breaking):** requires `rasuvaeff/yii3-filestorage` `^0.11` and `rasuvaeff/yii3-filestorage-db` `^0.5`.
+- **Changed (breaking):** "the file cannot be attached" is one exception, the new `Exception\FileNotAttachableException` (`extends \InvalidArgumentException implements FilestorageException`). `attach()` and `sync()` throw it when the file is not visible in the current scope — it was a bare `InvalidArgumentException` — and when the file was removed between that check and the insert, which used to surface as the driver's `IntegrityException` (now the previous exception). The foreign-key failure is recognised by the driver's own answer: MySQL and MariaDB code 1452, PostgreSQL SQLSTATE 23503, SQLite `FOREIGN KEY constraint failed`. Any other integrity violation still passes through, and a bad owner type, owner id or role is still a plain `InvalidArgumentException`.
+- Docs: the owner limits (owner type 128 bytes, owner id 191, role 64, no NUL byte); `tablePrefix` of `-db` is not inherited and has to be set here too; the supported databases are a closed list — SQLite, MySQL 8.0.17+, MariaDB 10.4+, PostgreSQL.
+
 ## 0.6.2 — 2026-12-26
 
 - **Upgrading:** run `migrate:up` — see `UPGRADE.md`.

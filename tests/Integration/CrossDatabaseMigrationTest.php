@@ -21,6 +21,8 @@ use Rasuvaeff\Yii3Filestorage\Upload;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachment;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachments;
 use Rasuvaeff\Yii3FilestorageAttachments\ExactFileId;
+use Rasuvaeff\Yii3FilestorageAttachments\Exception\FileNotAttachableException;
+use Rasuvaeff\Yii3FilestorageAttachments\ForeignKeyViolation;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M260814000000CreateFilestorageAttachmentTable;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261127000000AddFilestorageAttachmentFileForeignKey;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261128000000MakeFilestorageAttachmentKeysCaseSensitive;
@@ -133,6 +135,7 @@ final class CrossDatabaseMigrationTest
             $this->ownersDifferingOnlyInTrailingSpaceAreApart($attachments, $storage);
             $this->fileIdsDifferingOnlyInCaseAreApart($database, $db, $attachments, $repository);
             $this->theFileIdIndexServesTheLookupTheCascadeMakes($database, $db, $builder);
+            $this->aFileThatCannotBeAttachedIsOneException($database, $db, $attachments, $repository);
             $keys->down($builder);
 
             $foreignKey->down($builder);
@@ -430,6 +433,112 @@ final class CrossDatabaseMigrationTest
         $row = $db->createCommand('EXPLAIN ' . $statement)->queryOne();
 
         return (string) ($row['key'] ?? '');
+    }
+
+    /**
+     * "This file cannot be attached" is `FileNotAttachableException` whichever
+     * way the package found out — and the second way is engine-specific: the
+     * file is removed between the look-up and the insert, the foreign key
+     * refuses the link, and each driver reports that in its own words
+     * (MySQL and MariaDB code 1452, PostgreSQL SQLSTATE 23503). A trigger
+     * removes the file at exactly that moment. A duplicate link is not that
+     * failure, on any engine.
+     *
+     * @param 'mysql'|'mariadb'|'pgsql' $database
+     */
+    private function aFileThatCannotBeAttachedIsOneException(
+        string $database,
+        ConnectionInterface $db,
+        Attachments $attachments,
+        DbRepository $repository,
+    ): void {
+        $ghost = null;
+
+        try {
+            $attachments->attach($this->file('ghost'), 'post', 'race');
+        } catch (FileNotAttachableException $e) {
+            $ghost = $e;
+        }
+
+        Assert::same($ghost?->getMessage(), 'File "ghost" is not visible in the current scope');
+        Assert::null($ghost?->getPrevious());
+
+        // the classifier on what the server itself answers
+        $link = ['scope_id' => '', 'owner_type' => 'post', 'owner_id' => 'race', 'role' => 'default'];
+        $raw = static function (array $row) use ($db): ?IntegrityException {
+            try {
+                $db->createCommand()->insert(self::ATTACHMENTS, $row)->execute();
+            } catch (IntegrityException $e) {
+                return $e;
+            }
+
+            return null;
+        };
+        $kept = $this->file('race-kept');
+        $repository->save($kept);
+        Assert::true($attachments->attach($kept, 'post', 'race'));
+        $missing = $raw($link + ['file_id' => 'no-such-file']);
+        $duplicate = $raw($link + ['file_id' => 'race-kept']);
+        Assert::notNull($missing);
+        Assert::notNull($duplicate);
+        Assert::true(ForeignKeyViolation::caused($db, $missing), $missing?->getMessage());
+        Assert::false(ForeignKeyViolation::caused($db, $duplicate), $duplicate?->getMessage());
+
+        // the race itself, through attach() and through sync()
+        if ($database === 'pgsql') {
+            $db->createCommand(
+                'CREATE FUNCTION fs_vanish() RETURNS trigger AS $$ BEGIN '
+                . 'DELETE FROM filestorage_file WHERE id = NEW.file_id; RETURN NEW; END $$ LANGUAGE plpgsql',
+            )->execute();
+            $db->createCommand(
+                'CREATE TRIGGER fs_vanish BEFORE INSERT ON ' . self::ATTACHMENTS
+                . ' FOR EACH ROW EXECUTE FUNCTION fs_vanish()',
+            )->execute();
+        } else {
+            $db->createCommand(
+                'CREATE TRIGGER fs_vanish BEFORE INSERT ON ' . self::ATTACHMENTS
+                . ' FOR EACH ROW DELETE FROM filestorage_file WHERE id = NEW.file_id',
+            )->execute();
+        }
+
+        try {
+            foreach (
+                [
+                    'attach' => static fn(File $file): mixed => $attachments->attach($file, 'post', 'race-2'),
+                    'sync' => static fn(File $file): mixed => $attachments->sync([$file], 'post', 'race-2'),
+                ] as $how => $write
+            ) {
+                $file = $this->file("race-{$how}");
+                $repository->save($file);
+                $refused = null;
+
+                try {
+                    $write($file);
+                } catch (FileNotAttachableException $e) {
+                    $refused = $e;
+                }
+
+                Assert::same(
+                    $refused?->getMessage(),
+                    "File \"race-{$how}\" is no longer there: it was removed while it was being attached",
+                    $how,
+                );
+                Assert::instanceOf($refused?->getPrevious(), IntegrityException::class, $how);
+                Assert::same($attachments->forOwner('post', 'race-2'), [], $how);
+            }
+        } finally {
+            $db->createCommand(
+                $database === 'pgsql'
+                    ? 'DROP TRIGGER fs_vanish ON ' . self::ATTACHMENTS
+                    : 'DROP TRIGGER fs_vanish',
+            )->execute();
+            if ($database === 'pgsql') {
+                $db->createCommand('DROP FUNCTION fs_vanish()')->execute();
+            }
+        }
+
+        Assert::true($attachments->detach($kept, 'post', 'race'));
+        $db->createCommand('DELETE FROM filestorage_file WHERE id LIKE :ids', [':ids' => 'race-%'])->execute();
     }
 
     /**

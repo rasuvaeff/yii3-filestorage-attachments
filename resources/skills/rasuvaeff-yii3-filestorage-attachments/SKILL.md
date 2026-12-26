@@ -18,10 +18,19 @@ Use this package for polymorphic file ownership links in Yii3 applications.
 
 - Inject `Rasuvaeff\Yii3FilestorageAttachments\Attachments`.
 - Call `attach(File, ownerType, ownerId, role)`; repeated calls are idempotent.
+  Owner type at most 128 bytes, owner id 191, role 64, none empty, no NUL byte
+  — else `InvalidArgumentException`. A file that is not visible in the current
+  scope, or was removed while it was being attached, is
+  `Exception\FileNotAttachableException` (also an `InvalidArgumentException`,
+  and a `FilestorageException`); `sync()` throws the same.
 - Call `forOwner(ownerType, ownerId, role?)` to read `Attachment` records.
 - Call `detachOwner(ownerType, ownerId)` from owner deletion lifecycle code.
 
 ## Scope and migrations
+
+Supported databases are those of `yii3-filestorage-db`: SQLite, MySQL 8.0.17+,
+MariaDB 10.4+, PostgreSQL. `tablePrefix` of `-db` is not inherited — set the
+same prefix under `rasuvaeff/yii3-filestorage-attachments`.
 
 Bind the application's `FileScopeProviderInterface` once when tenants are used;
 the DB repository and attachment service must share that provider and database

@@ -3,7 +3,9 @@
 Namespace: `Rasuvaeff\Yii3FilestorageAttachments`
 
 `Attachments` is a database-backed polymorphic link service for
-`rasuvaeff/yii3-filestorage`.
+`rasuvaeff/yii3-filestorage` (`^0.11`) on top of `rasuvaeff/yii3-filestorage-db`
+(`^0.5`). Supported databases, a closed list: SQLite, MySQL 8.0.17+, MariaDB
+10.4+, PostgreSQL.
 
 Public API:
 - `AttachmentTableName(string $value = 'filestorage_attachment')`
@@ -13,10 +15,19 @@ Public API:
 - `Attachments::forOwner(string $ownerType, string $ownerId, ?string $role = null): list<Attachment>`
 - `Attachments::detachOwner(string $ownerType, string $ownerId): int`
 - `Attachments::sync(array $files, string $ownerType, string $ownerId, string $role = 'default'): array{added: int, removed: int}` — replace a role's file set in ONE transaction (delete non-kept, insert missing; unique-key catch makes duplicates idempotent). Surviving links keep insertion order; every file must be scope-visible before anything is written (checked with one scoped `DbRepository::findMany()`; the first invisible file is named)
+- `Exception\FileNotAttachableException extends \InvalidArgumentException implements FilestorageException` — thrown by `attach()` and `sync()` when the file is not visible in the current scope (missing, another tenant's, another spelling of its id), or was removed between that check and the insert (previous: the driver's `IntegrityException`, recognised as the file foreign key: MySQL/MariaDB code 1452, PostgreSQL SQLSTATE 23503, SQLite `FOREIGN KEY constraint failed`). Any other integrity violation passes through
 - `Migration\M260814000000CreateFilestorageAttachmentTable`
 - `Migration\M261127000000AddFilestorageAttachmentFileForeignKey` — MySQL only in effect (it ignores the inline `REFERENCES`; MariaDB 10.5+ creates the key from it): deletes links whose file no longer exists (output: `Deleted N rows`; not atomic with the `ALTER`), then adds the `ON DELETE CASCADE` foreign key. No-op on SQLite/PostgreSQL
 - `Migration\M261128000000MakeFilestorageAttachmentKeysCaseSensitive` (0.6.0) — MySQL/MariaDB only: `scope_id`, `owner_type`, `owner_id`, `role` in a binary NO PAD collation — `utf8mb4_0900_bin` (MySQL 8.0.17+; older MySQL: `RuntimeException`) / `utf8mb4_nopad_bin` (MariaDB) — so case, accents and trailing spaces count (default collations made `aB`/`Ab` one owner; `utf8mb4_bin` would make `42`/`42 ` one). Rebuilds the table (writes wait), needs `ROW_FORMAT=DYNAMIC`. No-op on SQLite/PostgreSQL
 - `Migration\M261227000000AddFilestorageAttachmentFileIdIndex` (0.6.2) — index `idx_<table>_file_id` on `(file_id)` for the `ON DELETE CASCADE` lookup, which read the whole table on PostgreSQL and SQLite (`idx_<table>_file` is `(scope_id, file_id)`, the unique key has `file_id` last). Adds nothing where an index already leads with `file_id` — MySQL/MariaDB (InnoDB indexes the foreign key itself) or one created by hand (`CREATE INDEX CONCURRENTLY` on a large PostgreSQL table) — so it is safe to re-run; `down()` drops only the index it names
+
+Owner strings are compared byte for byte and limited in bytes: `ownerType`
+128, `ownerId` 191, `role` 64; each non-empty and without a NUL byte, else a
+plain `InvalidArgumentException` (not `FileNotAttachableException`).
+
+Params: `rasuvaeff/yii3-filestorage-attachments` => `attachmentTable`
+(`filestorage_attachment`), `tablePrefix` (`''`). The `tablePrefix` of
+`rasuvaeff/yii3-filestorage-db` is NOT inherited: set the same prefix here.
 
 Links are unique by `(scope_id, owner_type, owner_id, role, file_id)` and
 `attach()` is idempotent. `scope_id = ''` means single-tenant mode (no provider

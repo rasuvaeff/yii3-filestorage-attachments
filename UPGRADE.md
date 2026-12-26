@@ -1,5 +1,22 @@
 # Upgrade
 
+## 0.6.x → 0.7.0
+
+Requires `rasuvaeff/yii3-filestorage` `^0.11` and `rasuvaeff/yii3-filestorage-db` `^0.5` — read their `UPGRADE.md`
+first; `-db` has the manual steps of this wave (the deduplication params, a second `filestorage:deduplicate` run in
+multi-tenant installations). No migration here.
+
+1. **A file that cannot be attached is `Exception\FileNotAttachableException`.** `attach()` and `sync()` threw a bare
+   `InvalidArgumentException` when the file was not visible in the current scope, and the driver's
+   `Yiisoft\Db\Exception\IntegrityException` when the file was removed between that check and the insert. Both are
+   the new exception now. It extends `InvalidArgumentException`, so `catch (InvalidArgumentException)` keeps
+   working for the first case; **a `catch (IntegrityException)` written for the second no longer fires** — catch
+   `FileNotAttachableException` (the driver's exception is its previous one). Any other integrity violation is
+   still `IntegrityException`, and a bad owner type, owner id or role is still a plain `InvalidArgumentException`.
+2. **Check the table prefix.** Nothing changed, but it is documented now: the `tablePrefix` of
+   `rasuvaeff/yii3-filestorage-db` is not inherited. If you set one there, set the same value under
+   `rasuvaeff/yii3-filestorage-attachments`.
+
 ## 0.6.1 → 0.6.2
 
 Run `./yii migrate:up`. `M261227000000AddFilestorageAttachmentFileIdIndex` adds the index `idx_<table>_file_id` on
