@@ -36,7 +36,9 @@ ignores the table migration's inline `REFERENCES`, and this migration deletes
 links to missing files, then adds the cascading foreign key there (a no-op on
 SQLite, PostgreSQL and MariaDB 10.5+, which create the key from the column
 clause). Without it, removing a file on MySQL leaves
-its links behind.
+its links behind. `M261227000000AddFilestorageAttachmentFileIdIndex` gives the
+cascade an index on `file_id` where none leads with it (PostgreSQL, SQLite;
+a no-op on MySQL/MariaDB): without it removing a file scans the link table.
 
 File ids are compared byte for byte, in code rather than by a migration
 (`file_id` must keep the file table's collation for the foreign key): pass

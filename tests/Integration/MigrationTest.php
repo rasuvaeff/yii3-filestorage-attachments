@@ -7,6 +7,7 @@ namespace Rasuvaeff\Yii3FilestorageAttachments\Tests\Integration;
 use Rasuvaeff\Yii3FilestorageAttachments\AttachmentTableName;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M260814000000CreateFilestorageAttachmentTable;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261127000000AddFilestorageAttachmentFileForeignKey;
+use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261227000000AddFilestorageAttachmentFileIdIndex;
 use Rasuvaeff\Yii3FilestorageDb\FileTableName;
 use Rasuvaeff\Yii3FilestorageDb\Migration\M260807000000CreateFilestorageFileTable;
 use Rasuvaeff\Yii3FilestorageDb\Migration\M260807000001CreateFilestorageBlobTables;
@@ -48,6 +49,7 @@ final class MigrationTest
         // definition keyed by the migration FQCN.
         $migration = (new Injector($container))->make(M260814000000CreateFilestorageAttachmentTable::class);
         $foreignKey = (new Injector($container))->make(M261127000000AddFilestorageAttachmentFileForeignKey::class);
+        $fileIdIndex = (new Injector($container))->make(M261227000000AddFilestorageAttachmentFileIdIndex::class);
 
         // The custom file table must exist for the inline FK, so apply the
         // dependency migrations with matching typed names in a fresh schema.
@@ -63,6 +65,13 @@ final class MigrationTest
         (new M261127000000AddFilestorageFileStorePathIndex(new FileTableName('app_files')))->up($builder);
         $migration->up($builder);
         $foreignKey->up($builder);
+        $fileIdIndex->up($builder);
+
+        $indexes = [];
+        foreach ($db->getSchema()->getTableIndexes('app_attachments', refresh: true) as $index) {
+            $indexes[$index->name] = $index->columnNames;
+        }
+        Assert::same($indexes['idx_app_attachments_file_id'] ?? null, ['file_id']);
 
         $schema = $db->getTableSchema('app_attachments', refresh: true);
         Assert::notNull($schema);
@@ -71,6 +80,7 @@ final class MigrationTest
         }
         Assert::same($schema?->getPrimaryKey(), ['id']);
 
+        $fileIdIndex->down($builder);
         $foreignKey->down($builder);
         $migration->down($builder);
         Assert::null($db->getTableSchema('app_attachments', refresh: true));

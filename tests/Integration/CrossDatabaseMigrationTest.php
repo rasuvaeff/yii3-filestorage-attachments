@@ -24,6 +24,7 @@ use Rasuvaeff\Yii3FilestorageAttachments\ExactFileId;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M260814000000CreateFilestorageAttachmentTable;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261127000000AddFilestorageAttachmentFileForeignKey;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261128000000MakeFilestorageAttachmentKeysCaseSensitive;
+use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261227000000AddFilestorageAttachmentFileIdIndex;
 use Rasuvaeff\Yii3FilestorageDb\DbRepository;
 use Rasuvaeff\Yii3FilestorageDb\Migration\M260807000000CreateFilestorageFileTable;
 use Rasuvaeff\Yii3FilestorageDb\Migration\M260807000001CreateFilestorageBlobTables;
@@ -131,6 +132,7 @@ final class CrossDatabaseMigrationTest
             $this->ownersDifferingOnlyInCaseAreApart($attachments, $storage);
             $this->ownersDifferingOnlyInTrailingSpaceAreApart($attachments, $storage);
             $this->fileIdsDifferingOnlyInCaseAreApart($database, $db, $attachments, $repository);
+            $this->theFileIdIndexServesTheLookupTheCascadeMakes($database, $db, $builder);
             $keys->down($builder);
 
             $foreignKey->down($builder);
@@ -291,6 +293,143 @@ final class CrossDatabaseMigrationTest
             size: 1,
             createdAt: new DateTimeImmutable('2026-01-01T00:00:00.000000+00:00'),
         );
+    }
+
+    /**
+     * Removing a file cascades to its links by `file_id`, and no index led
+     * with that column: `idx_…_file` is `(scope_id, file_id)`, the unique key
+     * has it last. PostgreSQL then reads the whole table for every removed
+     * file. MySQL and MariaDB never did — InnoDB indexes a foreign key itself
+     * — so there the migration finds that index and adds nothing.
+     *
+     * 2,000 links of 200 files, so the planner has something to choose
+     * between: on an empty table a sequential scan is the right plan with any
+     * index.
+     *
+     * @param 'mysql'|'mariadb'|'pgsql' $database
+     */
+    private function theFileIdIndexServesTheLookupTheCascadeMakes(
+        string $database,
+        ConnectionInterface $db,
+        MigrationBuilder $builder,
+    ): void {
+        $migration = new M261227000000AddFilestorageAttachmentFileIdIndex();
+        $this->seedLinks($db, files: 200, linksPerFile: 10);
+        if ($database === 'pgsql') {
+            $db->createCommand('ANALYZE ' . self::ATTACHMENTS)->execute();
+        }
+
+        $statements = [
+            'SELECT * FROM ' . self::ATTACHMENTS . " WHERE file_id = 'bulk-7'",
+            'DELETE FROM ' . self::ATTACHMENTS . " WHERE file_id = 'bulk-7'",
+        ];
+        $indexesBefore = $this->indexes($db);
+        $before = array_map(fn(string $sql): string => $this->plan($database, $db, $sql), $statements);
+
+        $migration->up($builder);
+        if ($database === 'pgsql') {
+            $db->createCommand('ANALYZE ' . self::ATTACHMENTS)->execute();
+        }
+        $indexesAfter = $this->indexes($db);
+        $after = array_map(fn(string $sql): string => $this->plan($database, $db, $sql), $statements);
+
+        if ($database === 'pgsql') {
+            Assert::same(
+                array_diff_key($indexesAfter, $indexesBefore),
+                ['idx_filestorage_attachment_file_id' => ['file_id']],
+            );
+            foreach ($statements as $i => $statement) {
+                Assert::string($before[$i])->contains('Seq Scan on ' . self::ATTACHMENTS, $statement);
+                Assert::string($before[$i])->notContains('Index', $statement);
+                Assert::string($after[$i])->contains('idx_filestorage_attachment_file_id', $statement);
+                Assert::string($after[$i])->notContains('Seq Scan', $statement);
+            }
+        } else {
+            // the index InnoDB keeps for the foreign key already leads with
+            // `file_id`; a second one would only cost every write
+            Assert::same($indexesAfter, $indexesBefore);
+            foreach ($statements as $i => $statement) {
+                Assert::same($indexesBefore[$before[$i]][0] ?? null, 'file_id', $statement);
+                Assert::same($after[$i], $before[$i], $statement);
+            }
+        }
+
+        // a second run finds an index leading with file_id and adds nothing
+        $migration->up($builder);
+        Assert::same($this->indexes($db), $indexesAfter);
+
+        // the cascade it serves: the files go, and their links with them
+        $db->createCommand('DELETE FROM filestorage_file WHERE id LIKE :ids', [':ids' => 'bulk-%'])->execute();
+        Assert::same(
+            (int) $db->createCommand(
+                'SELECT COUNT(*) FROM ' . self::ATTACHMENTS . ' WHERE owner_type = :type',
+                [':type' => 'bulk'],
+            )->queryScalar(),
+            0,
+        );
+
+        // down() drops what up() added — nothing on MySQL and MariaDB
+        $migration->down($builder);
+        Assert::same($this->indexes($db), $indexesBefore);
+    }
+
+    private function seedLinks(ConnectionInterface $db, int $files, int $linksPerFile): void
+    {
+        $fileRows = [];
+        $linkRows = [];
+        for ($file = 0; $file < $files; ++$file) {
+            $fileRows[] = [
+                "bulk-{$file}", 'upload', 'common', "bulk/{$file}", 'a.txt', 1, '{}',
+                '2026-01-01T00:00:00.000000+00:00', '2026-01-01T00:00:00.000000+00:00',
+            ];
+            for ($link = 0; $link < $linksPerFile; ++$link) {
+                $linkRows[] = ['', 'bulk', "owner-{$link}", 'default', "bulk-{$file}"];
+            }
+        }
+
+        $db->createCommand()->insertBatch(
+            'filestorage_file',
+            $fileRows,
+            ['id', 'store_name', 'group_name', 'relative_path', 'original_name', 'size', 'metadata', 'created_at', 'updated_at'],
+        )->execute();
+        $db->createCommand()->insertBatch(
+            self::ATTACHMENTS,
+            $linkRows,
+            ['scope_id', 'owner_type', 'owner_id', 'role', 'file_id'],
+        )->execute();
+    }
+
+    /**
+     * @return array<string, list<string>> Index name => its columns, in order.
+     */
+    private function indexes(ConnectionInterface $db): array
+    {
+        $indexes = [];
+        foreach ($db->getSchema()->getTableIndexes(self::ATTACHMENTS, true) as $index) {
+            $indexes[$index->name] = array_values($index->columnNames);
+        }
+        ksort($indexes);
+
+        return $indexes;
+    }
+
+    /**
+     * The plan as text on PostgreSQL; on MySQL and MariaDB the name of the
+     * index the statement is answered through (`''` for none).
+     */
+    private function plan(string $database, ConnectionInterface $db, string $statement): string
+    {
+        if ($database === 'pgsql') {
+            return implode("\n", array_map(
+                static fn(mixed $line): string => (string) $line,
+                $db->createCommand('EXPLAIN ' . $statement)->queryColumn(),
+            ));
+        }
+
+        /** @var array<string, mixed>|null $row */
+        $row = $db->createCommand('EXPLAIN ' . $statement)->queryOne();
+
+        return (string) ($row['key'] ?? '');
     }
 
     /**

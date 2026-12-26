@@ -91,6 +91,19 @@ to owner tables.
 > connections injected into it — do this in your application's connection
 > setup. PostgreSQL enforces the cascade by default.
 
+> **PostgreSQL and SQLite: the cascade needs an index on `file_id`.**
+> `M261227000000AddFilestorageAttachmentFileIdIndex` (0.6.2) adds
+> `idx_<table>_file_id` on `(file_id)`. Before it no index led with that
+> column — `idx_<table>_file` is `(scope_id, file_id)`, the unique key has it
+> last — so removing a file read the whole link table to find its links. Run
+> `migrate:up` after upgrading. The migration adds nothing where an index
+> already leads with `file_id`: on MySQL and MariaDB, which index a foreign
+> key themselves, and wherever you created one by hand. On PostgreSQL a plain
+> `CREATE INDEX` blocks writes to the table while it builds; for a large busy
+> table create it first with `CREATE INDEX CONCURRENTLY
+> idx_filestorage_attachment_file_id ON filestorage_attachment (file_id)` —
+> the migration then only records itself.
+
 > **MySQL:** it ignores the column-level `REFERENCES` of the table
 > migration, so the constraint comes from the follow-up migration
 > `M261127000000AddFilestorageAttachmentFileForeignKey`. Before adding it, that
