@@ -3,8 +3,8 @@
 Namespace: `Rasuvaeff\Yii3FilestorageAttachments`
 
 `Attachments` is a database-backed polymorphic link service for
-`rasuvaeff/yii3-filestorage` (`^0.11`) on top of `rasuvaeff/yii3-filestorage-db`
-(`^0.5`). Supported databases, a closed list: SQLite, MySQL 8.0.17+, MariaDB
+`rasuvaeff/yii3-filestorage` (`^1.0`) on top of `rasuvaeff/yii3-filestorage-db`
+(`^1.0`). Supported databases, a closed list: SQLite, MySQL 8.0.17+, MariaDB
 10.4+, PostgreSQL.
 
 Public API:

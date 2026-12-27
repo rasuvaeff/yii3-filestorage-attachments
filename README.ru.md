@@ -10,8 +10,8 @@ Yii3 Filestorage с произвольными владельцами. Он по
 composer require rasuvaeff/yii3-filestorage-attachments
 ```
 
-Пакет требует `rasuvaeff/yii3-filestorage` `^0.11` и
-`rasuvaeff/yii3-filestorage-db` `^0.5`. Он работает на базах данных, которые
+Пакет требует `rasuvaeff/yii3-filestorage` `^1.0` и
+`rasuvaeff/yii3-filestorage-db` `^1.0`. Он работает на базах данных, которые
 поддерживает `-db`, — это закрытый список: SQLite, MySQL 8.0.17+, MariaDB 10.4+
 и PostgreSQL (CI гоняет MySQL 8.4, MariaDB 11.8 и PostgreSQL 17). Сначала
 примените миграции `-db`, затем зарегистрируйте namespace миграций этого
