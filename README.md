@@ -106,7 +106,9 @@ commit decides the set.
   transaction started with and does not see the other call's links.
 - **MySQL, MariaDB**: the delete locks the role's rows. Two concurrent syncs of
   an empty role usually end with one of them failing with a deadlock (error
-  1213). Nothing of it is written; retry the call.
+  1213). Nothing of it is written; retry the call. That is REPEATABLE READ, the
+  default. At READ COMMITTED an empty role has no rows to lock and both sets
+  stay: serialize such callers yourself.
 
 The table has a real foreign key to `filestorage_file`, so deleting a file row
 automatically removes its links. There is deliberately no generic foreign key
