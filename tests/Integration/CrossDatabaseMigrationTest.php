@@ -28,6 +28,7 @@ use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261127000000AddFilestorageAt
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261128000000MakeFilestorageAttachmentKeysCaseSensitive;
 use Rasuvaeff\Yii3FilestorageAttachments\Migration\M261227000000AddFilestorageAttachmentFileIdIndex;
 use Rasuvaeff\Yii3FilestorageDb\DbRepository;
+use Rasuvaeff\Yii3FilestorageDb\Exception\FileIdConflictException;
 use Rasuvaeff\Yii3FilestorageDb\Migration\M260807000000CreateFilestorageFileTable;
 use Rasuvaeff\Yii3FilestorageDb\Migration\M260807000001CreateFilestorageBlobTables;
 use Rasuvaeff\Yii3FilestorageDb\Migration\M261127000000AddFilestorageFileStorePathIndex;
@@ -271,6 +272,21 @@ final class CrossDatabaseMigrationTest
 
             Assert::same($attachments->forOwner('post', 'legacy'), []);
             Assert::false($attachments->detach($lower, 'post', 'legacy'));
+
+            // The key refuses `abc` beside that row, and attach() answers
+            // "already linked". No other file is meant by it: the primary key
+            // of the file table folds the id as well, so `ABC` cannot exist
+            // beside `abc`, and the foreign key ties the row to `abc`.
+            Assert::false($attachments->attach($lower, 'post', 'legacy'));
+            $conflict = null;
+
+            try {
+                $repository->save($this->file('ABC'));
+            } catch (FileIdConflictException $exception) {
+                $conflict = $exception;
+            }
+
+            Assert::notNull($conflict, 'the files `abc` and `ABC` exist side by side');
 
             // the binary comparison rides beside the key predicate: the link
             // is still found through the unique key, not by scanning the table

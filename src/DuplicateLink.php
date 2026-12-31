@@ -17,12 +17,9 @@ use Yiisoft\Db\Exception\IntegrityException;
  *
  * | Engine | A link that is there already is |
  * |---|---|
- * | MySQL, MariaDB | driver code 1062 (`ER_DUP_ENTRY`) naming the key `uq_…_link` and an entry that ends with this file id |
+ * | MySQL, MariaDB | driver code 1062 (`ER_DUP_ENTRY`) naming the key `uq_…_link` |
  * | PostgreSQL | SQLSTATE `23505` (`unique_violation`) naming the constraint `uq_…_link` |
  * | SQLite | driver code 19 with `UNIQUE constraint failed: ` and the columns of that key |
- *
- * The file id is checked on MySQL and MariaDB because the key ignores its case
- * there: a link of `ABC` refuses one of `abc`, and is not that link.
  *
  * @internal
  */
@@ -42,7 +39,6 @@ final readonly class DuplicateLink
         ConnectionInterface $db,
         IntegrityException $e,
         AttachmentTableName $table,
-        string $fileId,
     ): bool {
         // PDO's errorInfo: SQLSTATE, the driver's own code, the driver's message
         $info = $e->errorInfo ?? [];
@@ -51,7 +47,7 @@ final readonly class DuplicateLink
         return match ($db->getDriverName()) {
             // 'filestorage_attachment.uq_…' on MySQL 8, 'uq_…' on MariaDB
             'mysql' => self::answers($info, self::DRIVER_CODE, self::MYSQL_DUPLICATE_ENTRY)
-                && self::names($info, '/-' . preg_quote($fileId, '/') . "' for key '(?:[^']+\\.)?{$key}'/"),
+                && self::names($info, "/ for key '(?:[^']+\\.)?{$key}'/"),
             'pgsql' => self::answers($info, self::SQLSTATE, self::PGSQL_UNIQUE_VIOLATION)
                 && self::names($info, "/\"{$key}\"/"),
             'sqlite' => self::answers($info, self::DRIVER_CODE, self::SQLITE_CONSTRAINT)
