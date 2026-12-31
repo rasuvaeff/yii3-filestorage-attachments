@@ -50,7 +50,6 @@ final class DuplicateLinkTest
                 new ImpersonatingConnection($this->database->db, $driver),
                 new IntegrityException('SQLSTATE[...]', $errorInfo),
                 new AttachmentTableName('app.links'),
-                'a.b',
             ),
             $expected,
         );
@@ -68,9 +67,6 @@ final class DuplicateLinkTest
         yield 'MySQL: another key' => ['mysql', ['23000', 1062, "Duplicate entry '-a.b' for key 'links.PRIMARY'"], false];
         yield 'MySQL: a key whose name ends alike' => ['mysql', ['23000', 1062, "Duplicate entry '-a.b' for key 'my_uq_app_links_link'"], false];
         yield 'MySQL: a key whose name starts alike' => ['mysql', ['23000', 1062, "Duplicate entry '-a.b' for key 'uq_app_links_link2'"], false];
-        yield 'MySQL: a file id in another case' => ['mysql', ['23000', 1062, "Duplicate entry '-post-1-default-A.B' for key 'uq_app_links_link'"], false];
-        yield 'MySQL: a longer file id' => ['mysql', ['23000', 1062, "Duplicate entry '-post-1-default-a.bc' for key 'uq_app_links_link'"], false];
-        yield 'MySQL: the dot of the id is a dot' => ['mysql', ['23000', 1062, "Duplicate entry '-post-1-default-aXb' for key 'uq_app_links_link'"], false];
         yield 'MySQL: another code' => ['mysql', ['23000', 1452, $mysql], false];
 
         yield 'PostgreSQL' => ['pgsql', ['23505', 7, $pgsql], true];

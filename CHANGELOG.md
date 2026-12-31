@@ -6,7 +6,7 @@ All notable changes to this package are documented here.
 
 - **Fixed:** concurrent `sync()` calls of one role on PostgreSQL kept the files of both: two invoices for one order, and both calls succeeded. They now run one after another under an advisory lock, for an empty role too (#34).
 - **Fixed:** `attach()` and `sync()` recognise an existing link by the driver's answer. They looked the link up after the failed insert, and threw `IntegrityException` instead of returning `false` when the call ran inside a transaction of the caller on MySQL or MariaDB, or when a concurrent `detach()` removed the link in between (#34).
-- Documentation: two concurrent `sync()` calls of an empty role on MySQL and MariaDB usually end with a deadlock, not with both sets.
+- Documentation: two concurrent `sync()` calls of an empty role on MySQL and MariaDB usually end with a deadlock at REPEATABLE READ; both sets stay only at READ COMMITTED.
 
 ## 1.0.0 — 2026-12-27
 

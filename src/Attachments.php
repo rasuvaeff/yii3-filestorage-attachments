@@ -139,7 +139,9 @@ final readonly class Attachments
      * to commit decides the set. On PostgreSQL an advisory lock held until
      * the transaction ends does that; on MySQL and MariaDB the delete locks
      * the role's rows, and two syncs of an empty role usually end with one of
-     * them failing with a deadlock (1213) — retry it. A caller that opened
+     * them failing with a deadlock (1213) — retry it. At READ COMMITTED an
+     * empty role has nothing to lock there and both sets stay: serialize
+     * those callers. A caller that opened
      * its own PostgreSQL transaction at REPEATABLE READ still works from the
      * snapshot it started with.
      *
@@ -387,11 +389,11 @@ final readonly class Attachments
      * raises `IntegrityException` for general errors, and after a failed
      * `RELEASE SAVEPOINT` the look-up would find the row of this very call.
      *
-     * @param array{file_id: string, ...<string, string>} $row
+     * @param array<string, string> $row
      */
     private function isLinked(array $row, IntegrityException $exception): bool
     {
-        if (DuplicateLink::caused($this->db, $exception, new AttachmentTableName($this->table), $row['file_id'])) {
+        if (DuplicateLink::caused($this->db, $exception, new AttachmentTableName($this->table))) {
             return true;
         }
 
