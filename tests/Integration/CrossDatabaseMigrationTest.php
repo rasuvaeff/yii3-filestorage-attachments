@@ -36,6 +36,7 @@ use Testo\Codecov\CoversNothing;
 use Testo\Test;
 use Yiisoft\Db\Cache\SchemaCache;
 use Yiisoft\Db\Connection\ConnectionInterface;
+use Yiisoft\Db\Exception\Exception;
 use Yiisoft\Db\Exception\IntegrityException;
 use Yiisoft\Db\Migration\Informer\NullMigrationInformer;
 use Yiisoft\Db\Migration\MigrationBuilder;
@@ -136,6 +137,8 @@ final class CrossDatabaseMigrationTest
             $this->fileIdsDifferingOnlyInCaseAreApart($database, $db, $attachments, $repository);
             $this->theFileIdIndexServesTheLookupTheCascadeMakes($database, $db, $builder);
             $this->aFileThatCannotBeAttachedIsOneException($database, $db, $attachments, $repository);
+            $this->aLinkCommittedAfterTheSnapshotIsADuplicate($database, $db, $attachments, $storage);
+            $this->concurrentSyncsOfAnEmptyRoleDoNotAddUp($database, $db, $attachments, $storage);
             $keys->down($builder);
 
             $foreignKey->down($builder);
@@ -283,6 +286,80 @@ final class CrossDatabaseMigrationTest
 
         Assert::true($attachments->detach($lower, 'post', 'case'));
         Assert::true($repository->delete('abc'));
+    }
+
+    /**
+     * The caller's transaction reads first, so its snapshot does not hold the
+     * link another connection commits next. Looking the link up answered "no",
+     * and `attach()` threw.
+     */
+    private function aLinkCommittedAfterTheSnapshotIsADuplicate(
+        string $database,
+        ConnectionInterface $db,
+        Attachments $attachments,
+        Storage $storage,
+    ): void {
+        $file = $this->add($storage);
+        $other = $this->connection($database);
+        $other->open();
+
+        try {
+            $theirs = new Attachments(db: $other, files: new DbRepository($other));
+            $attached = $db->transaction(static function () use ($attachments, $theirs, $file): bool {
+                Assert::same($attachments->forOwner('post', 'snapshot'), []);
+                Assert::true($theirs->attach($file, 'post', 'snapshot'));
+
+                return $attachments->attach($file, 'post', 'snapshot');
+            }, $database === 'pgsql' ? null : 'REPEATABLE READ');
+
+            Assert::false($attached);
+            Assert::same($attachments->detachOwner('post', 'snapshot'), 1);
+        } finally {
+            $other->close();
+        }
+    }
+
+    /**
+     * PostgreSQL: a sync that has not committed keeps a second one of the same
+     * role waiting, also when the role is empty. Another role is not held up.
+     */
+    private function concurrentSyncsOfAnEmptyRoleDoNotAddUp(
+        string $database,
+        ConnectionInterface $db,
+        Attachments $attachments,
+        Storage $storage,
+    ): void {
+        if ($database !== 'pgsql') {
+            return;
+        }
+
+        $first = $this->add($storage);
+        $second = $this->add($storage);
+        $other = $this->connection($database);
+        $other->open();
+
+        try {
+            $other->createCommand("SET lock_timeout = '200ms'")->execute();
+            $theirs = new Attachments(db: $other, files: new DbRepository($other));
+            $waited = $db->transaction(static function () use ($attachments, $theirs, $first, $second): bool {
+                $attachments->sync([$first], 'post', 'race');
+                Assert::same($theirs->sync([$second], 'post', 'race', 'cover'), ['added' => 1, 'removed' => 0]);
+
+                try {
+                    $theirs->sync([$second], 'post', 'race');
+                } catch (Exception $exception) {
+                    return ($exception->errorInfo[0] ?? null) === '55P03';
+                }
+
+                return false;
+            });
+
+            Assert::true($waited, 'the second sync did not wait for the first');
+            Assert::same($theirs->sync([$second], 'post', 'race'), ['added' => 1, 'removed' => 1]);
+            Assert::same($attachments->detachOwner('post', 'race'), 2);
+        } finally {
+            $other->close();
+        }
     }
 
     private function file(string $id): File

@@ -35,4 +35,12 @@ final readonly class AttachmentTableName implements \Stringable
     {
         return substr(str_replace('.', '_', $this->value), 0, 36);
     }
+
+    /**
+     * @internal
+     */
+    public function uniqueKeyName(): string
+    {
+        return sprintf('uq_%s_link', $this->forIndexName());
+    }
 }

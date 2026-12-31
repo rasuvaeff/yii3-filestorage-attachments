@@ -97,11 +97,16 @@ inside one database transaction. Surviving links keep their insertion order
 and every file must be visible in the current scope before anything is
 written.
 
-Concurrency: the transaction's delete locks the role's rows until commit, so
-syncs of a role that already holds anything serialize correctly. Two
-concurrent syncs against a role that is empty on both sides may both commit
-their sets (the unique key still prevents duplicate links) — serialize such
-callers if that case matters.
+Concurrency: syncs of one role run one after another, and the last one to
+commit decides the set.
+
+- **PostgreSQL**: `sync()` holds an advisory lock for the role until the
+  transaction ends. If you call it inside your own transaction, use READ
+  COMMITTED (the default); at REPEATABLE READ it works from the snapshot your
+  transaction started with and does not see the other call's links.
+- **MySQL, MariaDB**: the delete locks the role's rows. Two concurrent syncs of
+  an empty role usually end with one of them failing with a deadlock (error
+  1213). Nothing of it is written; retry the call.
 
 The table has a real foreign key to `filestorage_file`, so deleting a file row
 automatically removes its links. There is deliberately no generic foreign key

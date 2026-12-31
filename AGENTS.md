@@ -7,8 +7,8 @@ Guidance for AI agents working on this package. Read before changing code.
 namespace is `Rasuvaeff\Yii3FilestorageAttachments`; the main API is
 `Attachments`, `Attachment`, `AttachmentTableName`,
 `Exception\FileNotAttachableException` and the migrations under
-`src/Migration/`. `ExactCollation`, `ExactFileId` and `ForeignKeyViolation` are
-`@internal`.
+`src/Migration/`. `ExactCollation`, `ExactFileId`, `ForeignKeyViolation`
+and `DuplicateLink` are `@internal`.
 
 The package depends on `yii3-filestorage-db` and uses its scoped
 `DbRepository`. It owns only the attachment table and its `Attachments` service;
@@ -90,6 +90,15 @@ public contract and must stay runnable.
   file table with `COLLATE NOCASE` on `id`
   (`AttachmentsTest::makeFileIdsIgnoreCase()`), and the MySQL statement is
   read off `QueryLog` behind an `ImpersonatingConnection`.
+- **An existing link is recognised by the driver's answer.**
+  `DuplicateLink::caused()` reads the code and the name of the unique key; a
+  look-up after the failed insert missed the winner's row under REPEATABLE READ
+  and a row that `detach()` had removed. `linkExists()` is only the fallback
+  for a key with another name.
+- **`sync()` takes `pg_advisory_xact_lock` first on PostgreSQL.** The delete
+  waits for a concurrent sync but works from its own snapshot, so without the
+  lock both sets stay. The lock must stay the first statement of the
+  transaction.
 - **"This file cannot be attached" is one exception.**
   `FileNotAttachableException` (an `InvalidArgumentException` and a
   `FilestorageException`) for both ways of finding out: the scoped look-up of
@@ -99,7 +108,7 @@ public contract and must stay runnable.
   MariaDB code 1452, PostgreSQL SQLSTATE 23503, both naming `file_id`; SQLite
   code 19 with `FOREIGN KEY constraint failed` — never by looking the file up
   again: under REPEATABLE READ that read answers from a snapshot which still
-  shows the file. The order in the `catch` matters: `linkExists()` first (the
+  shows the file. The order in the `catch` matters: `isLinked()` first (the
   exact link is idempotent), then the classifier, then the driver's exception
   as it is. Owner strings stay plain `InvalidArgumentException`. The race is
   reproduced with a `BEFORE INSERT` trigger that deletes the file — in the
