@@ -9,6 +9,7 @@ use Rasuvaeff\Yii3Filestorage\Exception\FilestorageException;
 use Rasuvaeff\Yii3Filestorage\Repository\FileScopeProviderInterface;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachment;
 use Rasuvaeff\Yii3FilestorageAttachments\Attachments;
+use Rasuvaeff\Yii3FilestorageAttachments\DuplicateLink;
 use Rasuvaeff\Yii3FilestorageAttachments\ExactFileId;
 use Rasuvaeff\Yii3FilestorageAttachments\Exception\FileNotAttachableException;
 use Rasuvaeff\Yii3FilestorageAttachments\ForeignKeyViolation;
@@ -37,6 +38,7 @@ use Yiisoft\Db\Query\Query;
 #[Covers(Attachment::class)]
 #[Covers(ExactFileId::class)]
 #[Covers(ForeignKeyViolation::class)]
+#[Covers(DuplicateLink::class)]
 final class AttachmentsTest
 {
     private SqliteDatabase $database;
@@ -242,9 +244,79 @@ final class AttachmentsTest
 
     private function rejectEveryInsert(): void
     {
+        $this->rejectEveryInsertAs('UNIQUE constraint failed: forced');
+    }
+
+    private function rejectEveryInsertAs(string $message): void
+    {
         $this->database->db->getActivePdo()->exec(
-            "CREATE TRIGGER reject_insert BEFORE INSERT ON filestorage_attachment BEGIN SELECT RAISE(ABORT, 'UNIQUE constraint failed: forced'); END;",
+            "CREATE TRIGGER reject_insert BEFORE INSERT ON filestorage_attachment BEGIN SELECT RAISE(ABORT, '{$message}'); END;",
         );
+    }
+
+    /**
+     * The unique key refused the link, and a concurrent `detach()` removed the
+     * row that did it before anything could look for it. The answer is still
+     * "it was there".
+     */
+    public function aLinkDetachedRightAfterItRefusedTheInsertIsADuplicate(): void
+    {
+        $file = SqliteDatabase::file('file-1');
+        $this->database->files->save($file);
+        $this->rejectEveryInsertAs(
+            'UNIQUE constraint failed: filestorage_attachment.scope_id, filestorage_attachment.owner_type, '
+            . 'filestorage_attachment.owner_id, filestorage_attachment.role, filestorage_attachment.file_id',
+        );
+
+        Assert::false($this->attachments->attach($file, 'order', 'order-1'));
+        Assert::same($this->attachments->sync([$file], 'order', 'order-1'), ['added' => 0, 'removed' => 0]);
+    }
+
+    /**
+     * A unique key under another name is not recognised by the driver's
+     * answer; the link itself is looked for then.
+     */
+    public function aLinkRefusedByAKeyWithAnotherNameIsFoundByLookingItUp(): void
+    {
+        $file = SqliteDatabase::file('file-1');
+        $this->database->files->save($file);
+        Assert::true($this->attachments->attach($file, 'order', 'order-1'));
+        $this->rejectEveryInsert();
+
+        Assert::false($this->attachments->attach($file, 'order', 'order-1'));
+    }
+
+    /**
+     * The delete of a second sync waits for the first one, but works from a
+     * snapshot without its links. The lock has to come before it.
+     */
+    public function syncLocksTheRoleBeforeItDeletesOnPostgresql(): void
+    {
+        $file = SqliteDatabase::file('file-1');
+        $this->database->files->save($file);
+        $lock = 'SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))';
+        $pgsql = new ImpersonatingConnection($this->database->db, 'pgsql', [$lock => 'SELECT :key']);
+        $log = new QueryLog();
+        $this->database->db->setLogger($log);
+
+        (new Attachments(db: $pgsql, files: new DbRepository($pgsql)))->sync([$file], 'order', "order-\xff", 'invoice');
+
+        $writes = array_values(array_filter(
+            $log->statements,
+            static fn(string $sql): bool => preg_match('/^(SELECT \'|DELETE|INSERT)/', $sql) === 1,
+        ));
+        Assert::same(\count($writes), 3);
+        Assert::same($writes[0], 'SELECT \'["filestorage_attachment","","order","order-\ufffd","invoice"]\'');
+        Assert::string($writes[1])->contains('DELETE');
+    }
+
+    public function syncTakesNoAdvisoryLockOnAnotherDriver(): void
+    {
+        $mysql = new ImpersonatingConnection($this->database->db, 'mysql');
+
+        (new Attachments(db: $mysql, files: new DbRepository($mysql)))->sync([], 'order', 'order-1');
+
+        Assert::same($mysql->statements, []);
     }
 
     public function anEmptyListClearsTheRole(): void

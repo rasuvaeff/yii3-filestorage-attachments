@@ -54,7 +54,7 @@ final readonly class M260814000000CreateFilestorageAttachmentTable implements
 
         $b->createIndex(
             $table,
-            sprintf('uq_%s_link', $index),
+            $this->table->uniqueKeyName(),
             ['scope_id', 'owner_type', 'owner_id', 'role', 'file_id'],
             'UNIQUE',
         );

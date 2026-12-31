@@ -25,6 +25,9 @@ use Yiisoft\Db\Query\Query;
  */
 final readonly class Attachments
 {
+    /** The SQLSTATE class of integrity constraint violations. */
+    private const string CONSTRAINT_VIOLATION = '23';
+
     private string $table;
 
     /**
@@ -88,8 +91,8 @@ final readonly class Attachments
             ) > 0;
         } catch (IntegrityException $exception) {
             // Do not turn a concurrent file deletion / FK failure into a fake
-            // duplicate. Only the exact surviving link is idempotent.
-            if ($this->linkExists($row)) {
+            // duplicate. Only the exact link is idempotent.
+            if ($this->isLinked($row, $exception)) {
                 return false;
             }
 
@@ -132,11 +135,13 @@ final readonly class Attachments
      * links keep their insertion order; the list's order is not a sort order
      * (there is deliberately no sort column).
      *
-     * Concurrency: the delete locks the role's rows until commit, so syncs
-     * of a role that holds anything serialize correctly. Two concurrent
-     * syncs against a role that is empty on both sides may both commit
-     * their sets (the unique key still prevents duplicate links) —
-     * serialize those callers if that case matters.
+     * Concurrency: syncs of one role run one after another, and the last one
+     * to commit decides the set. On PostgreSQL an advisory lock held until
+     * the transaction ends does that; on MySQL and MariaDB the delete locks
+     * the role's rows, and two syncs of an empty role usually end with one of
+     * them failing with a deadlock (1213) — retry it. A caller that opened
+     * its own PostgreSQL transaction at REPEATABLE READ still works from the
+     * snapshot it started with.
      *
      * @param list<File> $files Every file must be visible in the current
      *        scope — checked before anything is written, like {@see attach()}.
@@ -177,6 +182,7 @@ final readonly class Attachments
                 'owner_id' => $ownerId,
                 'role' => $role,
             ];
+            $this->lockRole(array_values($where));
 
             $removed = $this->db->createCommand()->delete(
                 $this->table,
@@ -207,9 +213,9 @@ final readonly class Attachments
                     );
                 } catch (IntegrityException $exception) {
                     // A concurrent writer — or this very sync's surviving
-                    // link — won the unique-key race; only the exact
-                    // surviving link is idempotent, everything else is real.
-                    if (!$this->linkExists($row)) {
+                    // link — won the unique-key race; only the exact link is
+                    // idempotent, everything else is real.
+                    if (!$this->isLinked($row, $exception)) {
                         throw $this->insertFailure($file->id, $exception);
                     }
                 }
@@ -354,6 +360,43 @@ final readonly class Attachments
             sprintf('File "%s" is no longer there: it was removed while it was being attached', $fileId),
             previous: $exception,
         );
+    }
+
+    /**
+     * PostgreSQL only: the delete of `sync()` waits for a concurrent one, but
+     * then works from the snapshot its statement started with. The links the
+     * other sync inserted are not in it, so both sets stayed.
+     *
+     * @param list<string> $role
+     */
+    private function lockRole(array $role): void
+    {
+        if ($this->db->getDriverName() !== 'pgsql') {
+            return;
+        }
+
+        $key = json_encode([$this->table, ...$role], JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE);
+        $this->db->createCommand('SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))', [':key' => $key])->execute();
+    }
+
+    /**
+     * Whether the insert failed because the very link is there.
+     *
+     * The driver's answer decides. The look-up is for a unique key under
+     * another name, and only after a constraint violation: `yiisoft/db` also
+     * raises `IntegrityException` for general errors, and after a failed
+     * `RELEASE SAVEPOINT` the look-up would find the row of this very call.
+     *
+     * @param array{file_id: string, ...<string, string>} $row
+     */
+    private function isLinked(array $row, IntegrityException $exception): bool
+    {
+        if (DuplicateLink::caused($this->db, $exception, new AttachmentTableName($this->table), $row['file_id'])) {
+            return true;
+        }
+
+        return str_starts_with((string) ($exception->errorInfo[0] ?? ''), self::CONSTRAINT_VIOLATION)
+            && $this->linkExists($row);
     }
 
     /** @param array<string, string> $row */
